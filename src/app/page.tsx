@@ -1,22 +1,35 @@
 "use client";
 
 import { useState, useMemo, useEffect, useRef } from 'react';
-import { Customer, AppraisalRecord } from '@/lib/db';
-import { calculateFortune, calculateCompatibility, calculateCoupleFortune, FortuneResult, CompatibilityResult, Score, PeriodData } from '@/lib/fortune';
+import {
+  Customer,
+  AppraisalRecord,
+  CustomerConsultationInfo,
+  EMPTY_CONSULTATION_INFO,
+  serializeCustomerNotes,
+  parseCustomerNotes,
+  archiveCurrentTroubleToPrevious,
+  prepareConsultationForSession,
+  parseVoiceTranscriptToConsultation
+} from '@/lib/db';
+import { calculateFortune, calculateCompatibility, calculateCoupleFortune, getCompatibleStarsInfo, FortuneResult, CompatibilityResult, Score, PeriodData } from '@/lib/fortune';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { YearPicker } from '@/components/ui/year-picker';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { Sparkles, Users, ArrowRight, Heart, Briefcase, Home, Calendar, CalendarHeart, Activity, BookOpen, ActivitySquare, ArrowLeft, ChevronLeft, ChevronRight, Filter, LineChart as LineChartIcon, Table as TableIcon, HeartHandshake, AlertTriangle, Plus, Edit2, Trash2, MessageCircle, Mic, MicOff, StopCircle, Clock, CheckCircle2, ArrowRightLeft, Copy, Wand2, MessageSquare, Key } from 'lucide-react';
+import { Sparkles, Users, ArrowRight, Heart, Briefcase, Home, Calendar, CalendarHeart, Activity, BookOpen, ActivitySquare, ArrowLeft, ChevronLeft, ChevronRight, Filter, LineChart as LineChartIcon, Table as TableIcon, HeartHandshake, AlertTriangle, Plus, Edit2, Trash2, MessageCircle, Mic, MicOff, StopCircle, Clock, CheckCircle2, ArrowRightLeft, Copy, Wand2, MessageSquare, Key, Compass } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceArea } from 'recharts';
 import { getGeminiAPIKey, setGeminiAPIKey, generateTextWithGemini } from '@/lib/gemini';
 import { NatureDetailView } from '@/components/fortune/NatureDetailView';
+import { LuckyDirectionView } from '@/components/fortune/LuckyDirectionView';
 
 export default function FortuneApp() {
   const [activeTab, setActiveTab] = useState('fortune');
@@ -32,6 +45,7 @@ export default function FortuneApp() {
   const [bMonth, setBMonth] = useState('');
   const [bDay, setBDay] = useState('');
   const [gender, setGender] = useState('');
+  const [consultation, setConsultation] = useState<CustomerConsultationInfo>({ ...EMPTY_CONSULTATION_INFO });
   
   // Compatibility Mode & Person 2
   const [isCompatibilityMode, setIsCompatibilityMode] = useState(false);
@@ -76,12 +90,26 @@ export default function FortuneApp() {
   const [cBMonth, setCBMonth] = useState('');
   const [cBDay, setCBDay] = useState('');
   const [cGender, setCGender] = useState('');
+  const [cConsultation, setCConsultation] = useState<CustomerConsultationInfo>({ ...EMPTY_CONSULTATION_INFO });
 
   // Voice Recording States
   const [activeCustomerId, setActiveCustomerId] = useState<number | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
   const recognitionRef = useRef<any>(null);
+
+  // 事前ヒアリング音声自動入力用のState・Ref（「鑑定の記録を開始」中の自動入力＆手動修正ロック管理）
+  type VoiceFieldTarget = 'hearingMemo' | null;
+  const [voiceFieldTarget, setVoiceFieldTarget] = useState<VoiceFieldTarget>(null);
+  const fieldRecognitionRef = useRef<any>(null);
+  const recordingBaseConsultationRef = useRef<CustomerConsultationInfo>({ ...EMPTY_CONSULTATION_INFO });
+  const manuallyEditedFieldsRef = useRef<Set<keyof CustomerConsultationInfo>>(new Set());
+  const lastLoadedCustomerKeyRef = useRef<string>('');
+  const hasArchivedTroubleInCurrentSessionRef = useRef<boolean>(false);
+
+  // AI個別深掘りアドバイス生成用のState
+  const [aiCustomAdvice, setAiCustomAdvice] = useState('');
+  const [isGeneratingAiAdvice, setIsGeneratingAiAdvice] = useState(false);
 
   const [isGeneratingText, setIsGeneratingText] = useState(false);
   const [isApiKeyDialogOpen, setIsApiKeyDialogOpen] = useState(false);
@@ -110,14 +138,55 @@ export default function FortuneApp() {
     fetchCustomers();
   }, []);
 
+  // お名前＋生年月日が既存顧客と一致した場合、前回の事前ヒアリング内容（家族構成・好きな人・仕事）を自動引き継ぎし、
+  // 前回の悩みは「前回の悩み・相談内容」に分けてセットする
+  useEffect(() => {
+    if (!name.trim() || !bYear || !bMonth || !bDay || !customers.length) return;
+    const birthdate = `${bYear}-${bMonth}-${bDay}`;
+    const matched = customers.find(
+      c => c.name.trim() === name.trim() && c.birthdate === birthdate
+    );
+    if (!matched || !matched.id) return;
+
+    const customerKey = `${matched.id}`;
+    if (lastLoadedCustomerKeyRef.current === customerKey) return;
+
+    lastLoadedCustomerKeyRef.current = customerKey;
+    setActiveCustomerId(matched.id);
+    if (matched.gender && !gender) {
+      setGender(matched.gender);
+    }
+
+    const sessionConsult = prepareConsultationForSession(matched.notes);
+    setConsultation(prev => {
+      const merged: CustomerConsultationInfo = {
+        familyStructure: prev.familyStructure || sessionConsult.familyStructure,
+        crushOrPartner: prev.crushOrPartner || sessionConsult.crushOrPartner,
+        currentJob: prev.currentJob || sessionConsult.currentJob,
+        previousTroubles: sessionConsult.previousTroubles || prev.previousTroubles || '',
+        currentTroubles: prev.currentTroubles || '',
+        hearingMemo: prev.hearingMemo || sessionConsult.hearingMemo || '',
+        address: prev.address || sessionConsult.address || '',
+        householdHeadName: prev.householdHeadName || sessionConsult.householdHeadName || '',
+        householdHeadBirthdate: prev.householdHeadBirthdate || sessionConsult.householdHeadBirthdate || '',
+      };
+      recordingBaseConsultationRef.current = merged;
+      return merged;
+    });
+    hasArchivedTroubleInCurrentSessionRef.current = true;
+  }, [name, bYear, bMonth, bDay, customers, gender]);
+
   const openNewCustomerDialog = () => {
     setEditingCustomerId(null);
     setCName(''); setCBYear(''); setCBMonth(''); setCBDay(''); setCGender('');
+    setCConsultation({ ...EMPTY_CONSULTATION_INFO });
     setIsCustomerDialogOpen(true);
   };
 
   const viewCustomerRecords = (customer: any) => {
     if (customer.id) {
+      lastLoadedCustomerKeyRef.current = `${customer.id}`;
+      hasArchivedTroubleInCurrentSessionRef.current = true;
       setActiveCustomerId(customer.id);
       setName(customer.name);
       if (customer.birthdate) {
@@ -128,6 +197,10 @@ export default function FortuneApp() {
       if (customer.gender) {
         setGender(customer.gender);
       }
+      const nextConsult = prepareConsultationForSession(customer.notes);
+      setConsultation(nextConsult);
+      recordingBaseConsultationRef.current = nextConsult;
+      manuallyEditedFieldsRef.current.clear();
       setRecordsListCustomerId(customer.id);
       setSelectedRecordIdInDialog(null);
       setIsRecordsListDialogOpen(true);
@@ -181,24 +254,26 @@ export default function FortuneApp() {
       setCBYear(y || ''); setCBMonth(m || ''); setCBDay(d || '');
     }
     setCGender(c.gender || '');
+    setCConsultation(parseCustomerNotes(c.notes));
     setIsCustomerDialogOpen(true);
   };
 
   const saveCustomer = async () => {
     if (!cName || !cBYear || !cBMonth || !cBDay) return;
     const birthdate = `${cBYear}-${cBMonth}-${cBDay}`;
+    const notesStr = serializeCustomerNotes(cConsultation);
     try {
       if (editingCustomerId) {
         await fetch(`/api/customers/${editingCustomerId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: cName, birthdate, gender: cGender, notes: '' })
+          body: JSON.stringify({ name: cName, birthdate, gender: cGender, notes: notesStr })
         });
       } else {
         await fetch(`/api/customers`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: cName, birthdate, gender: cGender, notes: '' })
+          body: JSON.stringify({ name: cName, birthdate, gender: cGender, notes: notesStr })
         });
       }
       setIsCustomerDialogOpen(false);
@@ -224,25 +299,63 @@ export default function FortuneApp() {
     setCustomerToDelete(null);
   };
 
-  const autoSaveCustomer = async (n: string, y: string, m: string, d: string, g: string): Promise<number | undefined> => {
+  const autoSaveCustomer = async (
+    n: string,
+    y: string,
+    m: string,
+    d: string,
+    g: string,
+    consultInfo?: CustomerConsultationInfo
+  ): Promise<number | undefined> => {
     const birthdate = `${y}-${m}-${d}`;
     try {
       const existing = customers?.find(c => c.name === n && c.birthdate === birthdate);
       if (!existing) {
+        const notesStr = consultInfo ? serializeCustomerNotes(consultInfo) : '';
         const res = await fetch(`/api/customers`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: n, birthdate, gender: g, notes: '' })
+          body: JSON.stringify({ name: n, birthdate, gender: g, notes: notesStr })
         });
         const data = (await res.json()) as any;
         await fetchCustomers();
         return data.id as number;
       } else if (existing.id) {
-        if (existing.gender !== g) {
+        const existingParsed = parseCustomerNotes(existing.notes);
+        const mergedConsult: CustomerConsultationInfo = consultInfo
+          ? {
+              familyStructure: consultInfo.familyStructure || existingParsed.familyStructure,
+              crushOrPartner: consultInfo.crushOrPartner || existingParsed.crushOrPartner,
+              currentJob: consultInfo.currentJob || existingParsed.currentJob,
+              previousTroubles:
+                consultInfo.previousTroubles ||
+                (consultInfo.currentTroubles &&
+                existingParsed.currentTroubles &&
+                consultInfo.currentTroubles !== existingParsed.currentTroubles
+                  ? existingParsed.currentTroubles
+                  : existingParsed.previousTroubles || ''),
+              currentTroubles: consultInfo.currentTroubles || existingParsed.currentTroubles,
+              hearingMemo: consultInfo.hearingMemo || existingParsed.hearingMemo || '',
+              address:
+                consultInfo.address !== undefined && consultInfo.address.trim() !== ''
+                  ? consultInfo.address.trim()
+                  : existingParsed.address || '',
+              householdHeadName:
+                consultInfo.householdHeadName !== undefined && consultInfo.householdHeadName.trim() !== ''
+                  ? consultInfo.householdHeadName.trim()
+                  : existingParsed.householdHeadName || '',
+              householdHeadBirthdate:
+                consultInfo.householdHeadBirthdate !== undefined && consultInfo.householdHeadBirthdate.trim() !== ''
+                  ? consultInfo.householdHeadBirthdate.trim()
+                  : existingParsed.householdHeadBirthdate || '',
+            }
+          : existingParsed;
+        const nextNotes = serializeCustomerNotes(mergedConsult) || existing.notes || '';
+        if (existing.gender !== g || nextNotes !== (existing.notes || '')) {
           await fetch(`/api/customers/${existing.id}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: existing.name, birthdate: existing.birthdate, gender: g, notes: existing.notes })
+            body: JSON.stringify({ name: existing.name, birthdate: existing.birthdate, gender: g || existing.gender, notes: nextNotes })
           });
           await fetchCustomers();
         }
@@ -258,8 +371,13 @@ export default function FortuneApp() {
     if (!name || !bYear || !bMonth || !bDay) return;
     const birthdate = `${bYear}-${bMonth}-${bDay}`;
     
-    const cid = await autoSaveCustomer(name, bYear, bMonth, bDay, gender);
-    if (cid) setActiveCustomerId(cid);
+    const cid = await autoSaveCustomer(name, bYear, bMonth, bDay, gender, consultation);
+    if (cid) {
+      setActiveCustomerId(cid);
+      lastLoadedCustomerKeyRef.current = `${cid}`;
+    }
+    hasArchivedTroubleInCurrentSessionRef.current = false;
+    setAiCustomAdvice('');
 
     if (isCompatibilityMode && partnerName && pYear && pMonth && pDay) {
       const pBirthdate = `${pYear}-${pMonth}-${pDay}`;
@@ -276,6 +394,7 @@ export default function FortuneApp() {
       setResult(res);
       setCompResult(null);
       setResultTab('nature');
+      setFortuneMethod('overall');
     }
     
     setSelectedYearValue(null);
@@ -285,13 +404,22 @@ export default function FortuneApp() {
 
   const loadCustomerToFortune = (c: any, target: 1 | 2 = 1) => {
     if (target === 1) {
+      if (c.id) {
+        setActiveCustomerId(c.id);
+        lastLoadedCustomerKeyRef.current = `${c.id}`;
+      }
+      hasArchivedTroubleInCurrentSessionRef.current = true;
       setName(c.name);
       if (c.birthdate) {
         const [y, m, d] = c.birthdate.split('-');
         setBYear(y || ''); setBMonth(m || ''); setBDay(d || '');
       }
       setGender(c.gender || '');
-      if (c.id) setActiveCustomerId(c.id);
+      // 家族構成・好きな人・現在の仕事は引き継ぎ、前回の悩みは「前回の悩み・相談内容」に分けてセット
+      const nextConsult = prepareConsultationForSession(c.notes);
+      setConsultation(nextConsult);
+      recordingBaseConsultationRef.current = nextConsult;
+      manuallyEditedFieldsRef.current.clear();
     } else {
       setPartnerName(c.name);
       if (c.birthdate) {
@@ -304,7 +432,174 @@ export default function FortuneApp() {
     setMobileSection('form');
   };
 
-  // Speech Recognition Logic
+  // 手動で事前ヒアリング項目を編集した際のハンドラ（録音中でも手動修正した項目が音声で上書きされないようロック）
+  const handleManualConsultationEdit = (
+    field:
+      | 'familyStructure'
+      | 'crushOrPartner'
+      | 'currentJob'
+      | 'currentTroubles'
+      | 'previousTroubles'
+      | 'address'
+      | 'householdHeadName'
+      | 'householdHeadBirthdate',
+    value: string
+  ) => {
+    manuallyEditedFieldsRef.current.add(field);
+    recordingBaseConsultationRef.current = {
+      ...recordingBaseConsultationRef.current,
+      [field]: value,
+    };
+    setConsultation(prev => ({ ...prev, [field]: value }));
+  };
+
+  // 吉方位ビューから住所やご主人（世帯主）の情報が更新された際にお客様情報へ即時保存するハンドラ
+  const handleUpdateCustomerDirectionProfile = (updates: {
+    address?: string;
+    householdHeadName?: string;
+    householdHeadBirthdate?: string;
+  }) => {
+    const nextConsult: CustomerConsultationInfo = {
+      ...consultation,
+      ...(updates.address !== undefined ? { address: updates.address } : {}),
+      ...(updates.householdHeadName !== undefined ? { householdHeadName: updates.householdHeadName } : {}),
+      ...(updates.householdHeadBirthdate !== undefined ? { householdHeadBirthdate: updates.householdHeadBirthdate } : {}),
+    };
+    recordingBaseConsultationRef.current = nextConsult;
+    setConsultation(nextConsult);
+    if (name && bYear && bMonth && bDay) {
+      autoSaveCustomer(name, bYear, bMonth, bDay, gender, nextConsult);
+    }
+  };
+
+  // 現在の悩みを「前回の悩み・相談内容」へ移動し、現在の悩み欄を新しく入力できる状態にする
+  const handleArchiveCurrentTrouble = () => {
+    setConsultation(prev => {
+      const archived = archiveCurrentTroubleToPrevious(prev);
+      recordingBaseConsultationRef.current = archived;
+      manuallyEditedFieldsRef.current.delete('currentTroubles');
+      hasArchivedTroubleInCurrentSessionRef.current = true;
+      return archived;
+    });
+  };
+
+  // ヒアリング質問メモ欄の音声入力
+  const toggleFieldVoiceInput = (target: Exclude<VoiceFieldTarget, null>) => {
+    if (voiceFieldTarget === target) {
+      if (fieldRecognitionRef.current) {
+        fieldRecognitionRef.current.stop();
+      }
+      setVoiceFieldTarget(null);
+      return;
+    }
+
+    if (fieldRecognitionRef.current) {
+      fieldRecognitionRef.current.stop();
+    }
+
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      alert("お使いのブラウザは音声認識に対応していません。（SafariまたはChromeをご利用ください）");
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'ja-JP';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    const initialConsultation = { ...consultation };
+
+    recognition.onresult = (event: any) => {
+      let fullText = '';
+      for (let i = 0; i < event.results.length; i++) {
+        fullText += event.results[i][0].transcript;
+      }
+      const trimmed = fullText.trim();
+      const prevVal = initialConsultation[target] || '';
+      const separator = prevVal && !prevVal.endsWith('。') && !prevVal.endsWith('・') ? ' ' : '';
+      setConsultation(prev => ({
+        ...prev,
+        [target]: `${prevVal}${separator}${trimmed}`.trim(),
+      }));
+    };
+
+    recognition.onerror = (event: any) => {
+      console.error("Field speech recognition error", event.error);
+      setVoiceFieldTarget(null);
+    };
+
+    recognition.onend = () => {
+      setVoiceFieldTarget(null);
+    };
+
+    recognition.start();
+    fieldRecognitionRef.current = recognition;
+    setVoiceFieldTarget(target);
+  };
+
+  // AIで初心者占い師向けの個別深掘りトーク原稿を生成
+  const handleGenerateAiCustomAdvice = () => {
+    if (!result) return;
+    requireApiKey(async () => {
+      setIsGeneratingAiAdvice(true);
+      try {
+        const apiKey = getGeminiAPIKey();
+        if (!apiKey) return;
+        const prompt = isCompatibilityMode && result.partnerNature
+          ? `あなたは的確で本音をズバリ伝えるベテラン占い師のサポートAIです。
+初心者の占い師がクライアント（1人目：${name || 'お客様'}、2人目：${partnerName || consultation.crushOrPartner || 'お相手'}）の相性鑑定でそのまま読み上げて伝えられる、専門用語を使わない相性アドバイス原稿を作成してください。
+※特に「気をつけた方がいいこと」や「おすすめできない危険サイン」については、甘い気休めではなく、クライアントが後悔しないよう愛のある辛口でハッキリ伝えてください。
+
+【お二人の情報・事前ヒアリング】
+・1人目：${name || 'お客様'}（九星：${result.nature.nineStar.honmeiStar}、日柱：${result.nature.fourPillars.pillars.day}、令翠学：${result.nature.reisui.star}）
+・2人目：${partnerName || consultation.crushOrPartner || 'お相手'}（九星：${result.partnerNature.nineStar.honmeiStar}、日柱：${result.partnerNature.fourPillars.pillars.day}、令翠学：${result.partnerNature.reisui.star}）
+・総合相性：${result.compatibility?.methods.overall.starPair || ''}（${result.compatibility?.methods.overall.overall || ''}）
+・辛口注意点：${result.compatibility?.methods.overall.harshCaution || ''}
+・家族構成：${consultation.familyStructure || '未入力'}
+・現在の仕事：${consultation.currentJob || '未入力'}
+・前回の悩み：${consultation.previousTroubles || 'なし'}
+・今回の悩み：${consultation.currentTroubles || '未入力'}
+・ヒアリング回答メモ：${consultation.hearingMemo || '未入力'}
+
+以下の3点を、そのまま話し言葉（「〜ですね」「〜ですよ」）で450〜650文字程度で分かりやすくまとめてください：
+1. お二人の相性の本質と、今回の悩みに対する現実的な解決アドバイス
+2. 【辛口警告】二人の関係で絶対に気をつけるべき落とし穴と、「もし相手にこんな態度が見えたらおすすめできない」という見極め基準
+3. 次回また経過確認や時期の鑑定に来ていただくための自然な一言`
+          : `あなたは優しく的確なベテラン占い師のサポートAIです。
+初心者の占い師がクライアント（お名前：${name || 'お客様'}）にそのまま読み上げて伝えられる、専門用語を使わない温かいアドバイス原稿を作成してください。
+
+【クライアント情報】
+・お名前：${name || 'お客様'}
+・家族構成：${consultation.familyStructure || '未入力'}
+・好きな人/パートナー：${consultation.crushOrPartner || partnerName || '未入力'}
+・現在の仕事：${consultation.currentJob || '未入力'}
+・前回の悩み：${consultation.previousTroubles || 'なし'}
+・今回の悩み：${consultation.currentTroubles || '未入力'}
+・ヒアリング回答メモ：${consultation.hearingMemo || '未入力'}
+
+【生まれ持った性質（参考）】
+・長所：${result.nature.nineStar.strengths.join('、')}
+・今年のテーマ：${result.nature.overall.yearFlows.thisYear.theme}
+
+以下の3点を、そのまま話し言葉（「〜ですね」「〜ですよ」）で400〜600文字程度で分かりやすくまとめてください：
+1. 今の悩みに対する共感と、運気から見た具体的な解決アドバイス
+2. 仕事・恋愛・家庭の中で今月意識すると良い具体的な行動1〜2個
+3. 次回また鑑定に来ていただくための自然な一言`;
+
+        const text = await generateTextWithGemini(prompt, apiKey);
+        setAiCustomAdvice(text);
+      } catch (e: any) {
+        console.error(e);
+        alert(`AIアドバイス作成に失敗しました: ${e.message || String(e)}`);
+      } finally {
+        setIsGeneratingAiAdvice(false);
+      }
+    });
+  };
+
+  // Speech Recognition Logic（「鑑定の記録を開始」中に話している内容から事前ヒアリング項目へリアルタイム自動入力）
+  // 既存の悩みがある状態で新しい記録を開始した場合は、前回の悩みを「前回の悩み・相談内容」へ自動で分けてから今回の悩みを入力する
   const startRecording = () => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
@@ -313,17 +608,49 @@ export default function FortuneApp() {
     }
     
     setLiveTranscript('');
+    const baseConsult =
+      consultation.currentTroubles.trim() && !hasArchivedTroubleInCurrentSessionRef.current
+        ? archiveCurrentTroubleToPrevious(consultation)
+        : { ...consultation };
+    if (baseConsult !== consultation) {
+      setConsultation(baseConsult);
+      hasArchivedTroubleInCurrentSessionRef.current = true;
+    }
+    recordingBaseConsultationRef.current = baseConsult;
+    manuallyEditedFieldsRef.current.clear();
+
     const recognition = new SpeechRecognition();
     recognition.lang = 'ja-JP';
     recognition.continuous = true;
     recognition.interimResults = true;
     
     recognition.onresult = (event: any) => {
-      let fullTranscript = '';
+      const segments: string[] = [];
       for (let i = 0; i < event.results.length; i++) {
-        fullTranscript += event.results[i][0].transcript;
+        const seg = event.results[i][0].transcript.trim();
+        if (seg) segments.push(seg);
       }
+      const fullTranscript = segments.join('。');
       setLiveTranscript(fullTranscript);
+
+      // 録音中の会話内容から「家族構成」「好きな人・パートナー」「現在の仕事」「現在の悩み」へ自動抽出
+      // （ユーザーが途中で手動修正した項目は上書きしない）
+      const parsed = parseVoiceTranscriptToConsultation(fullTranscript, recordingBaseConsultationRef.current);
+      setConsultation(prev => ({
+        ...prev,
+        familyStructure: manuallyEditedFieldsRef.current.has('familyStructure')
+          ? prev.familyStructure
+          : parsed.familyStructure,
+        crushOrPartner: manuallyEditedFieldsRef.current.has('crushOrPartner')
+          ? prev.crushOrPartner
+          : parsed.crushOrPartner,
+        currentJob: manuallyEditedFieldsRef.current.has('currentJob')
+          ? prev.currentJob
+          : parsed.currentJob,
+        currentTroubles: manuallyEditedFieldsRef.current.has('currentTroubles')
+          ? prev.currentTroubles
+          : parsed.currentTroubles,
+      }));
     };
     
     recognition.onerror = (event: any) => {
@@ -338,7 +665,9 @@ export default function FortuneApp() {
     recognition.start();
     recognitionRef.current = recognition;
     setIsRecording(true);
-    setResultTab('records');
+    if (!result) {
+      setResultTab('records');
+    }
   };
 
   const stopRecording = () => {
@@ -346,6 +675,7 @@ export default function FortuneApp() {
       recognitionRef.current.stop();
     }
     setIsRecording(false);
+    hasArchivedTroubleInCurrentSessionRef.current = false;
     saveTranscriptToCustomer(true);
   };
 
@@ -441,7 +771,7 @@ export default function FortuneApp() {
     
     if (!targetCustomerId) {
       if (name && bYear && bMonth && bDay) {
-        targetCustomerId = await autoSaveCustomer(name, bYear, bMonth, bDay, gender) || null;
+        targetCustomerId = await autoSaveCustomer(name, bYear, bMonth, bDay, gender, consultation) || null;
         if (targetCustomerId) {
           setActiveCustomerId(targetCustomerId);
         }
@@ -449,6 +779,8 @@ export default function FortuneApp() {
         if (!silent) alert("保存する前に、左側のフォームでお名前と生年月日を入力してください。");
         return;
       }
+    } else if (name && bYear && bMonth && bDay) {
+      await autoSaveCustomer(name, bYear, bMonth, bDay, gender, consultation);
     }
     
     if (!targetCustomerId) return;
@@ -1123,26 +1455,27 @@ export default function FortuneApp() {
 
         <main className="flex-1 min-h-0 w-full px-2.5 py-2 sm:px-4 md:px-5 md:py-2.5 max-w-[1440px] mx-auto overflow-y-auto md:overflow-hidden flex flex-col">
           <TabsContent value="fortune" className="flex-1 min-h-0 m-0 focus-visible:outline-none flex flex-col">
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 h-auto md:h-full min-h-0">
+            <div className="grid grid-cols-1 md:grid-cols-12 md:grid-rows-[minmax(0,1fr)] gap-3 md:gap-4 h-auto md:h-full flex-1 min-h-0">
               
               {/* Input Section - Left Column (iPadで固定2カラム表示 / スマホではmobileSectionに応じて切り替え) */}
-              <div className={`md:col-span-4 flex flex-col min-h-0 md:overflow-y-auto pr-0 md:pr-0.5 space-y-2 shrink-0 ${
-                mobileSection === 'results' && result ? 'hidden md:flex' : 'flex'
+              <div className={`md:col-span-5 lg:col-span-4 min-h-0 h-auto md:h-full overflow-visible md:overflow-y-auto pr-0 md:pr-1 ${
+                mobileSection === 'results' && result ? 'hidden md:block' : 'block'
               }`}>
+                <div className="flex flex-col gap-2.5 pb-6">
                 
                 {/* クイック録音開始ボタン */}
                 {isRecording ? (
-                  <Button onClick={stopRecording} variant="destructive" className="w-full h-8 rounded-xl shadow-xs font-medium animate-pulse text-xs">
+                  <Button onClick={stopRecording} variant="destructive" className="w-full h-8 rounded-xl shadow-xs font-medium animate-pulse text-xs shrink-0">
                     <StopCircle className="w-4 h-4 mr-1.5" /> 録音停止
                   </Button>
                 ) : (
-                  <Button onClick={startRecording} className="w-full h-8 bg-white hover:bg-zinc-50 text-amber-600 border border-amber-200 hover:border-amber-300 rounded-xl shadow-xs font-semibold text-xs transition-all">
+                  <Button onClick={startRecording} className="w-full h-8 bg-white hover:bg-zinc-50 text-amber-600 border border-amber-200 hover:border-amber-300 rounded-xl shadow-xs font-semibold text-xs transition-all shrink-0">
                     <Mic className="w-4 h-4 mr-1.5" /> 鑑定の記録を開始
                   </Button>
                 )}
 
                 {/* 診断モード切替 */}
-                <div className="bg-white/80 backdrop-blur-xl border border-zinc-200/60 p-1 rounded-xl flex shadow-2xs">
+                <div className="bg-white/80 backdrop-blur-xl border border-zinc-200/60 p-1 rounded-xl flex shadow-2xs shrink-0">
                   <button 
                     onClick={() => setIsCompatibilityMode(false)}
                     className={`flex-1 py-1.5 text-xs font-medium rounded-lg transition-all ${!isCompatibilityMode ? 'bg-zinc-900 text-white shadow-xs' : 'text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100/50'}`}
@@ -1157,7 +1490,7 @@ export default function FortuneApp() {
                   </button>
                 </div>
 
-                <Card className="border-0 shadow-xs rounded-2xl overflow-hidden bg-white/90 backdrop-blur-xl border border-zinc-200/60 transition-all">
+                <Card className="border-0 shadow-xs rounded-2xl overflow-hidden bg-white/90 backdrop-blur-xl border border-zinc-200/60 transition-all shrink-0 py-0 gap-0">
                   <CardHeader className="bg-zinc-50/70 border-b border-zinc-100/70 py-2 px-3.5">
                     <CardTitle className="text-xs font-semibold text-zinc-800" style={{ fontFamily: 'var(--font-noto-serif-jp), serif' }}>
                       {isCompatibilityMode ? 'あなた（1人目）' : '対象者情報'}
@@ -1193,11 +1526,204 @@ export default function FortuneApp() {
                         </SelectContent>
                       </Select>
                     </div>
+
+                    {/* ご自宅の住所（吉方位マップ・神社検索・引っ越し基準地） */}
+                    <div className="space-y-1 pt-1.5 border-t border-zinc-100">
+                      <div className="flex items-center justify-between gap-1">
+                        <Label className="text-[10px] font-semibold text-emerald-800 flex items-center gap-1">
+                          <Home className="w-3 h-3 text-emerald-600 shrink-0" />
+                          <span>ご自宅の住所 (任意・吉方位マップ基準地)</span>
+                        </Label>
+                        {activeCustomerId && consultation.address && (
+                          <span className="text-[9px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-1.5 py-0.2 rounded-full">
+                            保存済
+                          </span>
+                        )}
+                      </div>
+                      <Input
+                        placeholder="例: 東京都世田谷区三軒茶屋 / 名古屋市千種区"
+                        value={consultation.address || ''}
+                        onChange={(e) => handleManualConsultationEdit('address', e.target.value)}
+                        className="bg-white border-emerald-200/80 h-8 px-2.5 text-xs rounded-lg shadow-2xs w-full"
+                      />
+                    </div>
+
+                    {/* ご家族での引っ越し方位用：ご主人（世帯主）情報 */}
+                    <div className="space-y-1.5 pt-1.5 border-t border-zinc-100 bg-amber-50/40 -mx-1 px-2 py-1.5 rounded-xl">
+                      <Label className="text-[10px] font-semibold text-amber-900 block leading-snug">
+                        🏠 ご家族での引っ越し方位用：ご主人（世帯主）の情報 (任意)
+                        <span className="block text-[9px] font-normal text-amber-800/90 mt-0.5">
+                          ※家族での引っ越しは一般にご主人（世帯主）をベースに方位を見ます
+                        </span>
+                      </Label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        <Input
+                          placeholder="ご主人のお名前 (例: 太郎)"
+                          value={consultation.householdHeadName || ''}
+                          onChange={(e) => handleManualConsultationEdit('householdHeadName', e.target.value)}
+                          className="bg-white border-amber-200/80 h-7 px-2 text-[11px] rounded-lg"
+                        />
+                        <input
+                          type="date"
+                          value={consultation.householdHeadBirthdate || ''}
+                          onChange={(e) => handleManualConsultationEdit('householdHeadBirthdate', e.target.value)}
+                          title="ご主人（世帯主）の生年月日"
+                          className="bg-white border border-amber-200/80 h-7 px-2 text-[11px] rounded-lg text-zinc-800"
+                        />
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {/* 事前ヒアリング・相談情報の強化カード（「鑑定の記録を開始」中の会話から自動入力＋手動編集対応） */}
+                <Card className="border-0 shadow-xs rounded-2xl overflow-hidden bg-white/95 backdrop-blur-xl border border-amber-200/70 transition-all shrink-0 py-0 gap-0">
+                  <CardHeader className="bg-gradient-to-r from-amber-50/80 to-orange-50/40 border-b border-amber-100/80 py-2 px-3.5">
+                    <CardTitle className="text-xs font-semibold text-amber-950 flex items-center justify-between gap-1.5" style={{ fontFamily: 'var(--font-noto-serif-jp), serif' }}>
+                      <span className="flex items-center gap-1.5 min-w-0 truncate">
+                        <MessageCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span className="truncate">事前ヒアリング・お悩み入力</span>
+                      </span>
+                      {isRecording && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-600 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+                          自動入力中
+                        </span>
+                      )}
+                    </CardTitle>
+                  </CardHeader>
+
+                  <CardContent className="space-y-2.5 p-3">
+                    {isRecording ? (
+                      <div className="bg-amber-50/70 border border-amber-200/80 rounded-xl px-2.5 py-2 space-y-1 animate-in fade-in duration-200">
+                        <p className="text-[10px] font-semibold text-amber-900 leading-snug">
+                          🎙️ 会話内容から自動入力しています（誤認識はいつでも手動で直せます）
+                        </p>
+                        {liveTranscript && (
+                          <p className="text-[11px] text-zinc-600 bg-white/90 rounded-lg px-2 py-1.5 border border-amber-100 line-clamp-2 break-words">
+                            {liveTranscript}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-zinc-500 leading-snug">
+                        上の「鑑定の記録を開始」を押して会話すると自動で入力されます。直接入力・手動修正も可能です。
+                      </p>
+                    )}
+
+                    {/* 1. 家族構成（前回から引き継ぎ） */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <Label className="text-[10px] font-semibold text-zinc-600 flex items-center gap-1">
+                          <Home className="w-3 h-3 text-emerald-600 shrink-0" />
+                          <span>家族構成</span>
+                        </Label>
+                        {activeCustomerId && consultation.familyStructure && (
+                          <span className="text-[9px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-1.5 py-0.2 rounded-full">
+                            引き継ぎ済
+                          </span>
+                        )}
+                      </div>
+                      <Input
+                        placeholder="例: 夫・子ども2人 / 一人暮らし"
+                        value={consultation.familyStructure}
+                        onChange={(e) => handleManualConsultationEdit('familyStructure', e.target.value)}
+                        className="bg-white border-zinc-200 h-8 px-2.5 text-xs rounded-lg shadow-2xs w-full"
+                      />
+                    </div>
+
+                    {/* 2. 好きな人・パートナー（前回から引き継ぎ） */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <Label className="text-[10px] font-semibold text-zinc-600 flex items-center gap-1">
+                          <Heart className="w-3 h-3 text-rose-500 shrink-0" />
+                          <span>好きな人・パートナー</span>
+                        </Label>
+                        {activeCustomerId && consultation.crushOrPartner && (
+                          <span className="text-[9px] text-rose-700 bg-rose-50 border border-rose-200/70 px-1.5 py-0.2 rounded-full">
+                            引き継ぎ済
+                          </span>
+                        )}
+                      </div>
+                      <Input
+                        placeholder="例: 職場の同僚 / 彼氏 / 募集中"
+                        value={consultation.crushOrPartner}
+                        onChange={(e) => handleManualConsultationEdit('crushOrPartner', e.target.value)}
+                        className="bg-white border-zinc-200 h-8 px-2.5 text-xs rounded-lg shadow-2xs w-full"
+                      />
+                    </div>
+
+                    {/* 3. 現在の仕事（前回から引き継ぎ） */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <Label className="text-[10px] font-semibold text-zinc-600 flex items-center gap-1">
+                          <Briefcase className="w-3 h-3 text-blue-600 shrink-0" />
+                          <span>現在の仕事</span>
+                        </Label>
+                        {activeCustomerId && consultation.currentJob && (
+                          <span className="text-[9px] text-blue-700 bg-blue-50 border border-blue-200/70 px-1.5 py-0.2 rounded-full">
+                            引き継ぎ済
+                          </span>
+                        )}
+                      </div>
+                      <Input
+                        placeholder="例: 看護師 / 事務職 / 主婦"
+                        value={consultation.currentJob}
+                        onChange={(e) => handleManualConsultationEdit('currentJob', e.target.value)}
+                        className="bg-white border-zinc-200 h-8 px-2.5 text-xs rounded-lg shadow-2xs w-full"
+                      />
+                    </div>
+
+                    {/* 4. 前回の悩み・相談内容（現在の悩みと分けて表示・編集可能） */}
+                    <div className="space-y-1 pt-1.5 border-t border-amber-100/80">
+                      <div className="flex items-center justify-between gap-1">
+                        <Label className="text-[10px] font-semibold text-zinc-500 flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-zinc-400 shrink-0" />
+                          <span>前回の悩み・相談内容（引き継ぎ）</span>
+                        </Label>
+                        {consultation.previousTroubles && (
+                          <span className="text-[9px] text-zinc-600 bg-zinc-100 px-1.5 py-0.2 rounded-full">
+                            前回記録
+                          </span>
+                        )}
+                      </div>
+                      <Textarea
+                        placeholder="前回の悩み・相談内容がある場合はここに分けて表示されます（手動編集も可）"
+                        value={consultation.previousTroubles || ''}
+                        onChange={(e) => handleManualConsultationEdit('previousTroubles', e.target.value)}
+                        className="bg-zinc-50/90 border-zinc-200 text-zinc-700 min-h-[44px] text-xs rounded-lg shadow-2xs w-full"
+                      />
+                    </div>
+
+                    {/* 5. 現在の悩み・相談内容（今回新しく更新する欄） */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <Label className="text-[10px] font-semibold text-amber-900 flex items-center gap-1">
+                          <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
+                          <span>現在の悩み・相談内容（今回）</span>
+                        </Label>
+                        {consultation.currentTroubles.trim() && (
+                          <button
+                            type="button"
+                            onClick={handleArchiveCurrentTrouble}
+                            className="text-[10px] font-medium text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200/80 px-1.5 py-0.5 rounded-md transition-colors cursor-pointer shrink-0"
+                            title="現在の悩みを「前回の悩み」へ移して、新しく今回の悩みを入力します"
+                          >
+                            前回分へ移動して新規入力
+                          </button>
+                        )}
+                      </div>
+                      <Textarea
+                        placeholder="今回の新しい悩み・相談内容（録音中の会話で自動入力／手動修正も可）"
+                        value={consultation.currentTroubles}
+                        onChange={(e) => handleManualConsultationEdit('currentTroubles', e.target.value)}
+                        className="bg-white border-amber-300/80 min-h-[54px] text-xs rounded-lg shadow-2xs w-full"
+                      />
+                    </div>
                   </CardContent>
                 </Card>
 
                 {isCompatibilityMode && (
-                  <Card className="border-0 shadow-xs rounded-2xl overflow-hidden bg-rose-50/70 backdrop-blur-xl border border-rose-200/60 transition-all animate-in fade-in slide-in-from-top-2">
+                  <Card className="border-0 shadow-xs rounded-2xl overflow-hidden bg-rose-50/70 backdrop-blur-xl border border-rose-200/60 transition-all animate-in fade-in slide-in-from-top-2 shrink-0 py-0 gap-0">
                     <CardHeader className="bg-rose-100/50 border-b border-rose-200/50 py-2 px-3.5">
                       <CardTitle className="text-xs font-semibold text-rose-800" style={{ fontFamily: 'var(--font-noto-serif-jp), serif' }}>
                         お相手（2人目）
@@ -1251,10 +1777,11 @@ export default function FortuneApp() {
                     鑑定結果を表示する <ArrowRight className="w-3.5 h-3.5 ml-1" />
                   </Button>
                 )}
+                </div>
               </div>
 
               {/* Results Section - Right Column (iPadで固定表示 / スマホではmobileSectionに応じて切り替え) */}
-              <div ref={resultsRef} className={`md:col-span-8 flex flex-col min-h-0 h-auto md:h-full overflow-visible md:overflow-hidden ${
+              <div ref={resultsRef} className={`md:col-span-7 lg:col-span-8 flex flex-col min-h-0 h-auto md:h-full overflow-visible md:overflow-hidden ${
                 mobileSection === 'form' && result ? 'hidden md:flex' : 'flex'
               }`}>
                 <div className="flex-1 min-h-0 flex flex-col animate-in fade-in duration-300">
@@ -1274,6 +1801,9 @@ export default function FortuneApp() {
                           </TabsTrigger>
                           <TabsTrigger value="flows" className="bg-transparent px-0 py-1.5 text-xs sm:text-sm rounded-none border-b-2 border-transparent data-[state=active]:border-amber-500 data-[state=active]:bg-transparent data-[state=active]:text-zinc-900 text-zinc-500 hover:text-zinc-700 font-medium">
                             <LineChartIcon className="w-3.5 h-3.5 mr-1.5" /> {isCompatibilityMode ? '二人の運気の流れ' : '運気の流れ'}
+                          </TabsTrigger>
+                          <TabsTrigger value="kippo" className="bg-transparent px-0 py-1.5 text-xs sm:text-sm rounded-none border-b-2 border-transparent data-[state=active]:border-emerald-600 data-[state=active]:bg-transparent data-[state=active]:text-emerald-700 text-zinc-500 hover:text-zinc-700 font-medium">
+                            <Compass className="w-3.5 h-3.5 mr-1.5" /> 吉方位（三盤揃い）
                           </TabsTrigger>
                           <TabsTrigger value="records" className="bg-transparent px-0 py-1.5 text-xs sm:text-sm rounded-none border-b-2 border-transparent data-[state=active]:border-amber-500 data-[state=active]:bg-transparent data-[state=active]:text-zinc-900 text-zinc-500 hover:text-zinc-700 font-medium">
                             <Mic className="w-3.5 h-3.5 mr-1.5" /> 鑑定記録
@@ -1311,7 +1841,7 @@ export default function FortuneApp() {
                             const currentTheme = methodColorMap[fortuneMethod] || methodColorMap.overall;
 
                             return (
-                              <TabsContent value="compatibility" className="flex-1 min-h-0 overflow-y-visible lg:overflow-y-auto space-y-3 pr-0 lg:pr-1 outline-none animate-in fade-in duration-300">
+                              <TabsContent value="compatibility" className="flex-1 min-h-0 overflow-y-visible md:overflow-y-auto space-y-3 pr-0 md:pr-1 outline-none animate-in fade-in duration-300">
                                 {/* 占術切替ボタン (4種類: 総合、令翠学、四柱推命、九星気学) */}
                                 <div className="flex justify-center mb-2 shrink-0">
                                   <div className="bg-white/80 backdrop-blur-xl border border-rose-150 ring-1 ring-zinc-900/5 p-1 rounded-xl grid grid-cols-2 sm:flex shadow-2xs max-w-lg w-full gap-1 sm:gap-0">
@@ -1365,9 +1895,15 @@ export default function FortuneApp() {
                                     </h2>
 
                                     {activeComp.starPair && (
-                                      <p className="text-xs font-medium text-rose-600/80 mb-3 tracking-wide">
+                                      <p className="text-xs font-medium text-rose-600/80 mb-2 tracking-wide">
                                         {activeComp.starPair}
                                       </p>
+                                    )}
+
+                                    {activeComp.calculationBasis && (
+                                      <div className="max-w-xl mx-auto mb-3 text-[11px] font-medium text-amber-900 bg-amber-50/90 border border-amber-200/80 px-3 py-1.5 rounded-xl">
+                                        📌 {activeComp.calculationBasis}
+                                      </div>
                                     )}
 
                                     <div className="flex justify-center items-end gap-1.5 mb-1">
@@ -1385,9 +1921,9 @@ export default function FortuneApp() {
                                     {fortuneMethod === 'overall' && compResult.methods && (
                                       <div className="grid grid-cols-3 gap-2 max-w-md mx-auto mb-3">
                                         {[
-                                          { id: 'reisui', label: '令翠学', score: compResult.methods.reisui.score, weight: '35%' },
-                                          { id: 'fourPillars', label: '四柱推命', score: compResult.methods.fourPillars.score, weight: '35%' },
-                                          { id: 'nineStar', label: '九星気学', score: compResult.methods.nineStar.score, weight: '30%' },
+                                          { id: 'reisui', label: '令翠学（生年月日）', score: compResult.methods.reisui.score, weight: '35%' },
+                                          { id: 'fourPillars', label: '四柱推命（生年月日）', score: compResult.methods.fourPillars.score, weight: '35%' },
+                                          { id: 'nineStar', label: '九星気学（生まれ年）', score: compResult.methods.nineStar.score, weight: '30%' },
                                         ].map(item => (
                                           <button
                                             key={item.id}
@@ -1409,6 +1945,36 @@ export default function FortuneApp() {
                                     </div>
                                   </CardContent>
                                 </Card>
+
+                                {/* 辛口診断カード：気をつけた方がいいこと ＆ おすすめできない相手の危険サイン */}
+                                {(activeComp.harshCaution || activeComp.unrecommendedTraits) && (
+                                  <Card className="border-2 border-rose-300/90 shadow-xs rounded-2xl overflow-hidden bg-gradient-to-br from-rose-50/80 via-white to-orange-50/40">
+                                    <CardHeader className="bg-rose-100/70 border-b border-rose-200/80 py-2.5 px-4">
+                                      <CardTitle className="text-sm font-bold text-rose-950 flex items-center justify-between flex-wrap gap-2">
+                                        <span className="flex items-center gap-1.5">
+                                          🌶️ 【辛口診断】気をつけた方がいいこと ＆ おすすめできない相手の危険サイン
+                                        </span>
+                                        <Badge className="bg-rose-600 hover:bg-rose-600 text-white border-0 text-[10px]">
+                                          {activeComp.label}・辛口本音
+                                        </Badge>
+                                      </CardTitle>
+                                    </CardHeader>
+                                    <CardContent className="p-3.5 sm:p-4 space-y-3">
+                                      {activeComp.harshCaution && (
+                                        <div className="bg-white border border-rose-200 p-3 rounded-xl space-y-1">
+                                          <div className="text-xs font-bold text-rose-800">⚡ 二人が気をつけた方がいいこと（辛口）</div>
+                                          <p className="text-xs sm:text-sm text-zinc-800 leading-relaxed">{activeComp.harshCaution}</p>
+                                        </div>
+                                      )}
+                                      {activeComp.unrecommendedTraits && (
+                                        <div className="bg-zinc-900 text-white p-3 rounded-xl space-y-1">
+                                          <div className="text-xs font-bold text-rose-300">⚠️ おすすめできない相手・見切りをつけるべき危険サイン</div>
+                                          <p className="text-xs sm:text-sm text-zinc-100 leading-relaxed">{activeComp.unrecommendedTraits}</p>
+                                        </div>
+                                      )}
+                                    </CardContent>
+                                  </Card>
+                                )}
 
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                   <Card className="border-0 shadow-2xs rounded-2xl overflow-hidden bg-white/90 border border-pink-100/60">
@@ -1447,6 +2013,77 @@ export default function FortuneApp() {
                                     <p className="text-zinc-600 leading-relaxed text-xs sm:text-sm">{activeComp.communication}</p>
                                   </CardContent>
                                 </Card>
+
+                                {/* 占術別：相性の良い星回り ＆ おすすめできない星回り（生まれ年か生年月日かの基準付き） */}
+                                {(() => {
+                                  const compatStars = getCompatibleStarsInfo(result.nature);
+                                  const methodsToShow = fortuneMethod === 'overall'
+                                    ? [compatStars.nineStar, compatStars.fourPillars, compatStars.reisui]
+                                    : [compatStars[fortuneMethod]];
+
+                                  return (
+                                    <Card className="border border-zinc-200/80 shadow-2xs rounded-2xl overflow-hidden bg-white">
+                                      <CardHeader className="bg-gradient-to-r from-amber-50/70 via-rose-50/40 to-teal-50/40 border-b border-zinc-100 py-3 px-4">
+                                        <div className="flex items-center justify-between flex-wrap gap-2">
+                                          <CardTitle className="text-sm font-bold text-zinc-900 flex items-center gap-1.5">
+                                            <Sparkles className="w-4 h-4 text-amber-500" />
+                                            {compResult.person1.name || 'あなた'}さんと「相性の良い星回り」＆「おすすめできない星回り（辛口）」
+                                          </CardTitle>
+                                          <Badge variant="outline" className="text-[10px] border-zinc-300 text-zinc-700 bg-white">
+                                            占術ごとの算出基準（生まれ年／生年月日）付き
+                                          </Badge>
+                                        </div>
+                                      </CardHeader>
+                                      <CardContent className="p-3.5 sm:p-4 space-y-3">
+                                        <div className={`grid grid-cols-1 ${methodsToShow.length > 1 ? 'lg:grid-cols-3' : ''} gap-3`}>
+                                          {methodsToShow.map((mInfo) => {
+                                            const isBirthYear = mInfo.basisType.includes('生まれ年');
+                                            return (
+                                              <div key={mInfo.methodKey} className="border border-zinc-200/80 rounded-xl p-3 bg-zinc-50/40 space-y-2.5">
+                                                <div className="flex items-center justify-between flex-wrap gap-1.5">
+                                                  <span className="text-xs sm:text-sm font-bold text-zinc-900">{mInfo.methodName}</span>
+                                                  <Badge className={isBirthYear ? 'bg-blue-600 hover:bg-blue-600 text-white border-0 text-[10px]' : 'bg-purple-600 hover:bg-purple-600 text-white border-0 text-[10px]'}>
+                                                    {mInfo.basisType}で判定
+                                                  </Badge>
+                                                </div>
+                                                <p className="text-[11px] text-zinc-600 leading-relaxed bg-white p-2 rounded-lg border border-zinc-200/60">
+                                                  {mInfo.basisSummary}
+                                                </p>
+                                                <div className="text-[11px] font-bold text-amber-900 bg-amber-50/80 border border-amber-200/70 px-2.5 py-1 rounded-lg">
+                                                  ★ {mInfo.yourStarLabel}
+                                                </div>
+
+                                                <div className="space-y-1.5">
+                                                  <div className="text-[11px] font-bold text-emerald-800">◎ 相性の良い星回り（吉相）</div>
+                                                  {mInfo.goodStars.map((g, idx) => (
+                                                    <div key={idx} className="bg-white border border-emerald-200/80 p-2 rounded-lg space-y-0.5 text-xs">
+                                                      <div className="font-bold text-emerald-950">{g.starName}</div>
+                                                      <div className="text-[10px] font-semibold text-emerald-700">{g.relationLabel}</div>
+                                                      <div className="text-[10px] text-zinc-600 bg-emerald-50/50 px-1.5 py-0.5 rounded">{g.birthTargetExamples}</div>
+                                                      <p className="text-[11px] text-zinc-700 leading-relaxed">{g.reason}</p>
+                                                    </div>
+                                                  ))}
+                                                </div>
+
+                                                <div className="space-y-1.5">
+                                                  <div className="text-[11px] font-bold text-rose-800">✕ 【辛口】おすすめできない星回り</div>
+                                                  {mInfo.badStars.map((b, idx) => (
+                                                    <div key={idx} className="bg-rose-50/60 border border-rose-200/80 p-2 rounded-lg space-y-0.5 text-xs">
+                                                      <div className="font-bold text-rose-950">{b.starName}</div>
+                                                      <div className="text-[10px] font-semibold text-rose-700">{b.relationLabel}</div>
+                                                      <div className="text-[10px] text-rose-900 bg-white/80 px-1.5 py-0.5 rounded">{b.birthTargetExamples}</div>
+                                                      <p className="text-[11px] text-zinc-800 leading-relaxed">{b.harshReason}</p>
+                                                    </div>
+                                                  ))}
+                                                </div>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      </CardContent>
+                                    </Card>
+                                  );
+                                })()}
                               </TabsContent>
                             );
                           })()}
@@ -1476,12 +2113,36 @@ export default function FortuneApp() {
                         <NatureDetailView 
                           result={result} 
                           method={fortuneMethod} 
-                          isCompatibilityMode={isCompatibilityMode} 
+                          isCompatibilityMode={isCompatibilityMode}
+                          clientName={name}
+                          partnerName={partnerName}
+                          consultation={consultation}
+                          onUpdateHearingMemo={(memo) => setConsultation(prev => ({ ...prev, hearingMemo: memo }))}
+                          onToggleHearingVoice={() => toggleFieldVoiceInput('hearingMemo')}
+                          isRecordingHearingMemo={voiceFieldTarget === 'hearingMemo'}
+                          aiCustomAdvice={aiCustomAdvice}
+                          onGenerateAiCustomAdvice={handleGenerateAiCustomAdvice}
+                          isGeneratingAiAdvice={isGeneratingAiAdvice}
+                          onUpdateCustomerDirectionProfile={handleUpdateCustomerDirectionProfile}
+                        />
+                      </TabsContent>
+
+                      {/* Tab: 吉方位・三盤揃い (Lucky Directions) */}
+                      <TabsContent value="kippo" className="flex-1 min-h-0 overflow-y-visible md:overflow-y-auto space-y-3 pr-0 md:pr-1 outline-none animate-in fade-in duration-300">
+                        <LuckyDirectionView
+                          result={result}
+                          clientName={name}
+                          partnerName={partnerName}
+                          isCompatibilityMode={isCompatibilityMode}
+                          customerAddress={consultation.address}
+                          householdHeadName={consultation.householdHeadName}
+                          householdHeadBirthdate={consultation.householdHeadBirthdate}
+                          onUpdateCustomerDirectionProfile={handleUpdateCustomerDirectionProfile}
                         />
                       </TabsContent>
 
                       {/* Tab 2: 運気の説明 (Fortune Explanations) */}
-                      <TabsContent value="explanation" className="flex-1 min-h-0 overflow-y-visible lg:overflow-y-auto space-y-3 sm:space-y-4 pr-0 lg:pr-1 outline-none animate-in fade-in duration-300">
+                      <TabsContent value="explanation" className="flex-1 min-h-0 overflow-y-visible md:overflow-y-auto space-y-3 sm:space-y-4 pr-0 md:pr-1 outline-none animate-in fade-in duration-300">
                         
                         <div className="flex justify-center mb-2 shrink-0">
                           <div className="bg-white/80 backdrop-blur-xl border border-zinc-200/60 p-1 rounded-xl flex shadow-2xs max-w-sm w-full">
@@ -1971,7 +2632,7 @@ export default function FortuneApp() {
                   )}
 
                   {/* Tab 4: 鑑定記録 (Records) */}
-              <TabsContent value="records" className="flex-1 min-h-0 overflow-y-visible lg:overflow-y-auto space-y-2 pr-0 lg:pr-1 outline-none animate-in fade-in duration-300">
+              <TabsContent value="records" className="flex-1 min-h-0 overflow-y-visible md:overflow-y-auto space-y-2 pr-0 md:pr-1 outline-none animate-in fade-in duration-300">
                 {(() => {
                   const activeCustomer = customers?.find(c => c.id === activeCustomerId);
                   const targetName = activeCustomer ? activeCustomer.name : name;
@@ -2052,10 +2713,15 @@ export default function FortuneApp() {
                         <div className="flex items-start justify-between">
                           <div>
                             <div className="font-bold text-zinc-900 text-sm">{customer.name}</div>
-                            <div className="flex items-center gap-2 mt-1 text-xs text-zinc-500">
+                            <div className="flex items-center gap-2 mt-1 text-xs text-zinc-500 flex-wrap">
                               <span>{customer.birthdate}</span>
                               <span className="w-1 h-1 rounded-full bg-zinc-300"></span>
                               <span>{customer.gender === 'female' ? '女性' : customer.gender === 'male' ? '男性' : customer.gender === 'other' ? 'その他' : '-'}</span>
+                              {parseCustomerNotes(customer.notes).address && (
+                                <span className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md font-medium">
+                                  📍 {parseCustomerNotes(customer.notes).address}
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div className="flex items-center gap-1">
@@ -2106,7 +2772,14 @@ export default function FortuneApp() {
                     <TableBody>
                       {customers?.map((customer) => (
                         <TableRow key={customer.id} className="border-zinc-50 hover:bg-zinc-50/50 transition-colors group">
-                          <TableCell className="pl-4 py-2 font-medium text-zinc-800 text-xs sm:text-sm">{customer.name}</TableCell>
+                          <TableCell className="pl-4 py-2 font-medium text-zinc-800 text-xs sm:text-sm">
+                            <div>{customer.name}</div>
+                            {parseCustomerNotes(customer.notes).address && (
+                              <div className="text-[10px] text-emerald-700 font-normal mt-0.5">
+                                📍 {parseCustomerNotes(customer.notes).address}
+                              </div>
+                            )}
+                          </TableCell>
                           <TableCell className="py-2 text-zinc-500 text-xs sm:text-sm">{customer.birthdate}</TableCell>
                           <TableCell className="py-2 text-zinc-500 text-xs">{customer.gender === 'female' ? '女性' : customer.gender === 'male' ? '男性' : customer.gender === 'other' ? 'その他' : '-'}</TableCell>
                           <TableCell className="text-right pr-4 py-2">
@@ -2240,6 +2913,82 @@ export default function FortuneApp() {
                   <SelectItem value="other">その他</SelectItem>
                 </SelectContent>
               </Select>
+            </div>
+            <div className="space-y-1.5 sm:space-y-2 pt-2 border-t border-zinc-100">
+              <Label className="text-xs font-semibold text-emerald-800">ご自宅の住所 (任意・吉方位マップ＆神社・引っ越し基準地)</Label>
+              <Input
+                placeholder="例: 東京都世田谷区三軒茶屋 / 名古屋市千種区"
+                value={cConsultation.address || ''}
+                onChange={(e) => setCConsultation(prev => ({ ...prev, address: e.target.value }))}
+                className="rounded-xl h-9 text-xs border-emerald-200"
+              />
+            </div>
+            <div className="space-y-1.5 sm:space-y-2 p-2.5 rounded-xl bg-amber-50/50 border border-amber-200/80">
+              <Label className="text-xs font-semibold text-amber-950 block">
+                🏠 ご家族での引っ越し方位用：ご主人（世帯主）の情報 (任意)
+                <span className="block text-[10px] font-normal text-amber-800 mt-0.5">
+                  ※家族での引っ越しは一般にご主人（世帯主）をベースに方位を鑑定します
+                </span>
+              </Label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <Input
+                  placeholder="ご主人のお名前 (例: 太郎)"
+                  value={cConsultation.householdHeadName || ''}
+                  onChange={(e) => setCConsultation(prev => ({ ...prev, householdHeadName: e.target.value }))}
+                  className="rounded-xl h-8 text-xs bg-white border-amber-200"
+                />
+                <input
+                  type="date"
+                  value={cConsultation.householdHeadBirthdate || ''}
+                  onChange={(e) => setCConsultation(prev => ({ ...prev, householdHeadBirthdate: e.target.value }))}
+                  className="rounded-xl h-8 px-2.5 text-xs bg-white border border-amber-200 text-zinc-800"
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5 sm:space-y-2">
+              <Label className="text-xs font-semibold text-zinc-500">家族構成 (任意)</Label>
+              <Input
+                placeholder="例: 夫・子ども2人"
+                value={cConsultation.familyStructure}
+                onChange={(e) => setCConsultation(prev => ({ ...prev, familyStructure: e.target.value }))}
+                className="rounded-xl h-9 text-xs"
+              />
+            </div>
+            <div className="space-y-1.5 sm:space-y-2">
+              <Label className="text-xs font-semibold text-zinc-500">好きな人・パートナー (任意)</Label>
+              <Input
+                placeholder="例: 職場の同僚 / 彼氏"
+                value={cConsultation.crushOrPartner}
+                onChange={(e) => setCConsultation(prev => ({ ...prev, crushOrPartner: e.target.value }))}
+                className="rounded-xl h-9 text-xs"
+              />
+            </div>
+            <div className="space-y-1.5 sm:space-y-2">
+              <Label className="text-xs font-semibold text-zinc-500">現在の仕事 (任意)</Label>
+              <Input
+                placeholder="例: 看護師 / 事務職"
+                value={cConsultation.currentJob}
+                onChange={(e) => setCConsultation(prev => ({ ...prev, currentJob: e.target.value }))}
+                className="rounded-xl h-9 text-xs"
+              />
+            </div>
+            <div className="space-y-1.5 sm:space-y-2">
+              <Label className="text-xs font-semibold text-zinc-500">前回の悩み・相談内容 (任意)</Label>
+              <Textarea
+                placeholder="例: 前回相談されたお悩み履歴"
+                value={cConsultation.previousTroubles || ''}
+                onChange={(e) => setCConsultation(prev => ({ ...prev, previousTroubles: e.target.value }))}
+                className="rounded-xl min-h-[50px] text-xs bg-zinc-50"
+              />
+            </div>
+            <div className="space-y-1.5 sm:space-y-2">
+              <Label className="text-xs font-semibold text-zinc-500">現在の悩み・相談内容 (任意)</Label>
+              <Textarea
+                placeholder="例: 転職するべきか悩んでいる"
+                value={cConsultation.currentTroubles}
+                onChange={(e) => setCConsultation(prev => ({ ...prev, currentTroubles: e.target.value }))}
+                className="rounded-xl min-h-[60px] text-xs"
+              />
             </div>
             <Button className="w-full rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white mt-3 sm:mt-4 h-10 sm:h-11 text-xs sm:text-sm" onClick={saveCustomer} disabled={!cName || !cBYear || !cBMonth || !cBDay}>
               保存する

@@ -187,6 +187,13 @@ export interface FortuneResult {
     nineStar: NineStarNatureDetail;
     reisui: ReisuiNatureDetail;
   };
+  partnerNature?: {
+    overall: OverallNatureDetail;
+    fourPillars: FourPillarsNatureDetail;
+    nineStar: NineStarNatureDetail;
+    reisui: ReisuiNatureDetail;
+  };
+  compatibility?: CompatibilityResult;
   fortuneExplanations: {
     overall: FortuneExplanationSet;
     fourPillars: FortuneExplanationSet;
@@ -208,10 +215,13 @@ export interface CompatibilityMethodDetail {
   score: number;
   label: string;
   starPair: string;
+  calculationBasis: string; // 占術の相性判定基準（生まれ年か生年月日か）
   overall: string;
   romance: string;
   work: string;
   communication: string;
+  harshCaution: string; // 【辛口】気をつけた方がいいこと・衝突ポイント
+  unrecommendedTraits: string; // 【辛口】おすすめできない相手の危険サイン・見極め基準
 }
 
 export interface CompatibilityResult {
@@ -2293,7 +2303,7 @@ function generatePeriodData(
 }
 
 // ----------------------------------------------------
-// 相性診断計算関数（二人の相性）
+// 相性診断計算関数（二人の相性・辛口診断＆算出基準付き）
 // ----------------------------------------------------
 export function calculateCompatibility(
   birthdate1: string, name1: string,
@@ -2313,9 +2323,12 @@ export function calculateCompatibility(
   const reisuiStar1 = getReisuiStar(y1, m1, d1).star;
   const reisuiStar2 = getReisuiStar(y2, m2, d2).star;
 
-  // 四柱推命相性
+  // 四柱推命相性（生年月日の日柱干支＝日干・日支で判定）
   const dayStem1 = pillar1.day.charAt(0);
   const dayStem2 = pillar2.day.charAt(0);
+  const dayBranch1 = pillar1.day.charAt(1);
+  const dayBranch2 = pillar2.day.charAt(1);
+
   const stemPairs: Record<string, string> = {
     '甲': '己', '己': '甲',
     '乙': '庚', '庚': '乙',
@@ -2323,41 +2336,75 @@ export function calculateCompatibility(
     '丁': '壬', '壬': '丁',
     '戊': '癸', '癸': '戊'
   };
+  const clashBranches: Record<string, string> = {
+    '子': '午', '午': '子',
+    '丑': '未', '未': '丑',
+    '寅': '申', '申': '寅',
+    '卯': '酉', '酉': '卯',
+    '辰': '戌', '戌': '辰',
+    '巳': '亥', '亥': '巳'
+  };
+  const stemElements: Record<string, string> = {
+    '甲': '木', '乙': '木', '丙': '火', '丁': '火', '戊': '土',
+    '己': '土', '庚': '金', '辛': '金', '壬': '水', '癸': '水'
+  };
+  const KOKU_MAP: Record<string, string> = { '木': '土', '土': '水', '水': '火', '火': '金', '金': '木' };
+  const sElem1 = stemElements[dayStem1] || '木';
+  const sElem2 = stemElements[dayStem2] || '木';
   const isKango = stemPairs[dayStem1] === dayStem2;
   const isSameStem = dayStem1 === dayStem2;
+  const isBranchClash = clashBranches[dayBranch1] === dayBranch2;
+  const isStemKoku = KOKU_MAP[sElem1] === sElem2 || KOKU_MAP[sElem2] === sElem1;
 
   let fourPillarsScore = 72;
-  let fpStarPair = `日干: ${dayStem1} × ${dayStem2}`;
+  let fpStarPair = `日柱: ${pillar1.day}（日干:${dayStem1}） × ${pillar2.day}（日干:${dayStem2}）`;
   if (isKango) {
-    fourPillarsScore = 95 + (combinedSeed % 5);
-    fpStarPair += ` (天合・魂の引き寄せ合い)`;
+    fourPillarsScore = isBranchClash ? 82 : 95 + (combinedSeed % 5);
+    fpStarPair += isBranchClash ? ` (干合×日支冲・強烈に惹かれ合うが衝突も激しい宿縁)` : ` (干合・魂の引き寄せ合い)`;
+  } else if (isBranchClash) {
+    fourPillarsScore = 58 + (combinedSeed % 7);
+    fpStarPair += ` (七冲・価値観が正面衝突しやすい要注意相性)`;
+  } else if (isStemKoku) {
+    fourPillarsScore = 64 + (combinedSeed % 7);
+    fpStarPair += ` (相剋・主導権争いと我慢が生じやすい関係)`;
   } else if (isSameStem) {
     fourPillarsScore = 82 + (combinedSeed % 6);
-    fpStarPair += ` (比和・同志・親友のような波長)`;
+    fpStarPair += ` (比和・同志のような波長とライバル関係)`;
   } else {
-    fourPillarsScore = 70 + (combinedSeed % 8);
-    fpStarPair += ` (刺激と成長の調和関係)`;
+    fourPillarsScore = 76 + (combinedSeed % 8);
+    fpStarPair += ` (相生・刺激と成長の調和関係)`;
   }
 
   const fourPillarsDetail: CompatibilityMethodDetail = {
     score: fourPillarsScore,
     label: "四柱推命の相性",
     starPair: fpStarPair,
+    calculationBasis: "【生年月日（生まれた日の干支＝日柱）で判定】四柱推命の相性は生まれ年ではなく、生年月日すべてから算出する「生まれた日の星（日干・日支）」が基準です。",
     overall: isKango
-      ? `四柱推命において最高峰の吉相とされる「干合（かんごう）」の関係です。二人の魂が磁石のように引き寄せ合い、補い合うことで完全な調和が生まれます。`
+      ? `四柱推命において最高峰の結びつきとされる「干合（かんごう）」の関係です。二人の魂が磁石のように引き寄せ合い、理屈抜きで離れられない強い縁があります。`
+      : isBranchClash
+      ? `生まれた日の十二支同士が真っ向からぶつかる「七冲（しちちゅう）」の組み合わせです。自分にない刺激に強く惹かれますが、生活習慣や金銭感覚で激しく衝突しやすい相性です。`
       : isSameStem
-      ? `同じ日干の気質を持つため、価値観や物事の判断基準が非常に似通っています。言葉を尽くさずとも理解し合える親友のような安心感があります。`
-      : `お互いに異なる五行の要素を持ち、刺激を与え合える相性です。違いを受け入れることで視野が大きく広がり、人間的な成長を遂げられます。`,
+      ? `同じ日干の気質を持つため、価値観や判断基準が非常に似通っています。言葉を尽くさずとも理解し合える反面、一度意地を張り合うとどちらも折れない頑固さがあります。`
+      : `お互いに異なる五行の要素を持ち、刺激を与え合える相性です。違いを受け入れる器があれば視野が大きく広がりますが、自分の正しさを押し付けると亀裂が入ります。`,
     romance: isKango
-      ? `出逢った瞬間から運命的な惹かれ合いを感じる最高の恋愛相性です。お互いにとって唯一無二の存在になります。`
-      : `親友から自然と恋愛に発展しやすい穏やかで心地よい関係です。笑いのツボや好みが一致しやすいでしょう。`,
+      ? `出逢った瞬間から運命的な惹かれ合いを感じる恋愛相性です。ただし密着しすぎて束縛や嫉妬に変わりやすい点には警戒が必要です。`
+      : isBranchClash
+      ? `最初は燃え上がりますが、慣れるにつれて相手の嫌な部分が目につきやすい相性です。程よい距離感と別々の時間を持たないと一気に冷める危険があります。`
+      : `穏やかで心地よい関係ですが、マンネリ化すると「空気のような存在」になりすぎて色気が消えやすいので注意が必要です。`,
     work: isKango
-      ? `お互いの弱点を完璧に補い合えるビジネスパートナーです。共同で事業を起こしたり、プロジェクトを進めると大成します。`
-      : `同じビジョンを共有しやすく、スピード感を持って目標に向かえます。役割分担を明確にするとさらに成果が上がります。`,
-    communication: `お互いの個性とペースを認め合うことが最大の秘訣です。相手を型にはめようとせず、自然体で接することで末永く安定した信頼関係が続きます。`
+      ? `お互いの弱点を補い合えるビジネスパートナーですが、公私混同すると感情論で仕事が止まるためルール決めが必須です。`
+      : `同じ目標に向かえますが、指示系統を一つにしないと意見の食い違いで空中分解しやすい相性です。`,
+    communication: `相手を自分の思い通りにコントロールしようとしないことが最大の鉄則です。「言わなくても察してくれるはず」という甘えは今すぐ捨ててください。`,
+    harshCaution: isKango
+      ? `【辛口注意】干合の相性は「良かれと思って相手に踏み込みすぎ、共依存や束縛になりやすい」のが最大の罠です。一度こじれると愛が憎しみに変わりやすく、別れ話も泥沼化しやすいので、親しき仲にも境界線を引くことが絶対条件です。`
+      : isBranchClash || isStemKoku
+      ? `【辛口注意】ハッキリ言うと、お二人は「素のままで一緒にいると必ず主導権争いになり、片方が我慢してメンタルを削られる」相性です。感情的に言い返すクセや、相手の欠点を論破しようとする態度は関係を即座に壊します。同棲や結婚をするなら、お財布と一人時間を完全に分けるくらいの工夫が必要です。`
+      : `【辛口注意】大きな衝突は少ないものの、「言いたいことを飲み込んで表面上だけ仲良くし、ある日突然気持ちが冷めて爆発する」危険があります。遠慮と我慢の上に成り立つ平和は長続きしません。`,
+    unrecommendedTraits: `【おすすめできない危険サイン】四柱推命で見ると、もし相手が「あなたの意見を頭ごなしに否定する」「不機嫌な態度（無視・ため息）であなたをコントロールしようとする」「お金や時間の約束にルーズで謝らない」場合、あなたが一生苦労を背負い込む相性になります。その兆候があるなら深入りはおすすめできません。`
   };
 
-  // 九星気学相性
+  // 九星気学相性（生まれ年＝立春基準の本命星で判定）
   const STAR_ELEMENTS: Record<string, string> = {
     '一白水星': '水', '二黒土星': '土', '三碧木星': '木', '四緑木星': '木',
     '五黄土星': '土', '六白金星': '金', '七赤金星': '金', '八白土星': '土', '九紫火星': '火'
@@ -2367,74 +2414,99 @@ export function calculateCompatibility(
   const SHENG_MAP: Record<string, string> = { '木': '火', '火': '土', '土': '金', '金': '水', '水': '木' };
   const isSheng = SHENG_MAP[elem1] === elem2 || SHENG_MAP[elem2] === elem1;
   const isBiwa = elem1 === elem2;
+  const isP2ControlsP1 = KOKU_MAP[elem2] === elem1; // 相手が自分を剋す
 
   let nineStarScore = 74;
-  let nsStarPair = `本命星: ${star1} × ${star2}`;
+  let nsStarPair = `本命星: ${star1}（${elem1}） × ${star2}（${elem2}）`;
   if (isSheng) {
     nineStarScore = 93 + (combinedSeed % 6);
     nsStarPair += ` (相生・運気を押し上げ合う好相性)`;
   } else if (isBiwa) {
-    nineStarScore = 85 + (combinedSeed % 6);
-    nsStarPair += ` (比和・波長がぴったり合う共鳴関係)`;
+    nineStarScore = 84 + (combinedSeed % 6);
+    nsStarPair += ` (比和・波長が合うが頑固さも倍増する関係)`;
   } else {
-    nineStarScore = 69 + (combinedSeed % 7);
-    nsStarPair += ` (相剋・互いに刺激し合える成長関係)`;
+    nineStarScore = 62 + (combinedSeed % 8);
+    nsStarPair += isP2ControlsP1
+      ? ` (相剋・相手${star2}に振り回されエネルギーを奪われやすい関係)`
+      : ` (相剋・価値観がぶつかり合いイライラしやすい関係)`;
   }
 
   const nineStarDetail: CompatibilityMethodDetail = {
     score: nineStarScore,
     label: "九星気学の相性",
     starPair: nsStarPair,
+    calculationBasis: "【生まれ年（立春2月4日頃〜翌年節分）で判定】九星気学の本命星は「生まれ年」で決まります（※月命星は生まれ月、日命星は生年月日で補助判定）。",
     overall: isSheng
-      ? `九星気学における「相生（そうじょう）」の組み合わせです。一方がもう一方の運気を自然と押し上げ、一緒にいるだけで幸福感と活力が湧いてきます。`
+      ? `九星気学における「相生（そうしょう）」の組み合わせです。一方がもう一方の運気を自然と押し上げ、一緒にいるだけで活力が湧いてくる好相性です。`
       : isBiwa
-      ? `同じ五行（比和）に属するため、リズムや感覚が自然と一致します。無理に気を遣わずに過ごせる居心地の良い相性です。`
-      : `気の性質が異なるため、自分にはない魅力に強く惹かれ合います。互いへの礼儀と思いやりを忘れないことが開運の鍵です。`,
+      ? `同じ五行（比和）に属するため感覚は一致しやすいですが、似ているからこそ自分の嫌な部分まで鏡のように見えてぶつかりやすい一面もあります。`
+      : `五行がぶつかり合う「相剋（そうこく）」の関係です。最初は自分にない魅力に惹かれますが、一緒にいる時間が長くなるほどペースの違いにストレスを感じやすい相性です。`,
     romance: isSheng
-      ? `ありのままの自分で愛し愛される理想的な恋愛です。自然とお互いを支え合う温かい家庭を築けます。`
-      : `友達のように楽しく冗談を言い合えるさわやかな恋愛です。共通の趣味を通じてさらに親密になります。`,
+      ? `自然体で支え合える恋愛相性ですが、甘えすぎると「尽くす側」と「してもらう側」のバランスが崩れやすいので要注意です。`
+      : isBiwa
+      ? `友達のように楽しい関係ですが、ケンカになるとお互いに一歩も引かず冷戦状態が長引きやすい傾向があります。`
+      : `刺激的な恋になりますが、相手の言動に振り回されて不安や嫉妬が募りやすい相性です。冷静な目線を忘れないでください。`,
     work: isSheng
-      ? `アイデアを出す側と形にする側の連携が完璧に機能します。ビジネスにおいて最強のコンビとなります。`
-      : `息の合った連携で素早い判断が可能です。客観的なチェックを意識することで盤石になります。`,
-    communication: `相手の意見を尊重し、否定せずにまずは受け止める姿勢が吉。感謝の言葉を日常的に口にすることで絆がより強固になります。`
+      ? `アイデアを出す側と形にする側の連携が機能しやすい好タッグです。`
+      : `やり方やスピード感が違うため、同じ業務を一緒にやると衝突します。完全に担当領域を分けることが必須です。`,
+    communication: `「言わなくても分かるだろう」は禁物です。特に価値観や金銭感覚のズレは初期のうちにハッキリ話し合っておく必要があります。`,
+    harshCaution: isSheng
+      ? `【辛口注意】相生（好相性）だからといって油断は禁物です。エネルギーを与える側ばかりが我慢して尽くし続けると、「都合のいい存在」として扱われ、急に愛想が尽きて破局するパターンが非常に多い組み合わせです。自己犠牲は絶対にやめてください。`
+      : isBiwa
+      ? `【辛口注意】似た者同士なので最初は意気投合しますが、欠点も同じです。お金の使い方の甘さや、頑固に自分の非を認めない部分が重なると、二人揃って運気を落とす「共倒れ」になりやすいので厳しく律する必要があります。`
+      : isP2ControlsP1
+      ? `【辛口注意】九星気学では、相手の星（${star2}）があなたの星（${star1}）を抑えつける「相剋」の配置です。相手のペースに巻き込まれると、あなたの自由・自信・エネルギーがどんどん奪われます。相手が上から目線だったり、あなたの都合を無視する人なら、はっきり言って離れた方があなたの運気は上がります。`
+      : `【辛口注意】九星気学では、あなたの星（${star1}）と相手の星（${star2}）が反発する「相剋」の配置です。相手の優柔不断さや要領の悪さにあなたがイライラしやすく、キツい言葉をぶつけて関係を壊しやすい相性です。「相手は自分とは別の生き物」と割り切れないなら長続きしません。`,
+    unrecommendedTraits: `【おすすめできない危険サイン】九星気学で見ると、${star2}の悪癖が出ている相手（プライドばかり高くて謝れない、口先だけで行動が伴わない、自分の機嫌を他人に取らせるタイプ）とは絶対に深入りしてはいけません。あなたの運気と金運まで道連れに下がります。`
   };
 
-  // 令翠学相性
+  // 令翠学相性（生年月日すべての数字から出す運命数・12支配星で判定）
   const isReisuiSame = reisuiStar1 === reisuiStar2;
   const idx1 = REISUI_STARS.indexOf(reisuiStar1);
   const idx2 = REISUI_STARS.indexOf(reisuiStar2);
   const diff = Math.abs(idx1 - idx2);
   const isOpposite = diff === 6;
+  const isAdjacentClash = diff === 3 || diff === 9;
 
   let reisuiScore = 75;
-  let reisuiStarPair = `宿星: ${reisuiStar1} × ${reisuiStar2}`;
+  let reisuiStarPair = `支配星: ${reisuiStar1} × ${reisuiStar2}`;
   if (isReisuiSame) {
-    reisuiScore = 94 + (combinedSeed % 5);
-    reisuiStarPair += ` (同気星・バイオリズムの完全同調)`;
+    reisuiScore = 92 + (combinedSeed % 6);
+    reisuiStarPair += ` (同気星・バイオリズム完全同調／共倒れにも注意)`;
   } else if (isOpposite) {
-    reisuiScore = 82 + (combinedSeed % 6);
-    reisuiStarPair += ` (対照星・鏡のように補い合うバディ)`;
+    reisuiScore = 81 + (combinedSeed % 6);
+    reisuiStarPair += ` (対照星・正反対だからこそ補い合うバディ／反発注意)`;
+  } else if (isAdjacentClash) {
+    reisuiScore = 63 + (combinedSeed % 7);
+    reisuiStarPair += ` (乱気流相性・タイミングと価値観がズレやすい要注意関係)`;
   } else {
-    reisuiScore = 72 + (combinedSeed % 8);
-    reisuiStarPair += ` (自立調和星・適度な距離感が育む絆)`;
+    reisuiScore = 74 + (combinedSeed % 8);
+    reisuiStarPair += ` (異周期星・距離感を保てば支え合える関係)`;
   }
 
   const reisuiDetail: CompatibilityMethodDetail = {
     score: reisuiScore,
     label: "令翠学の相性",
     starPair: reisuiStarPair,
+    calculationBasis: "【生年月日（年・月・日すべての数字）で判定】令翠学の支配星は、生まれ年だけでは決まらず、生年月日全体の運命数から算出します。",
     overall: isReisuiSame
-      ? `12年のバイオリズムが完全に一致する「同気星」の相性です。好調な時も充電の時も互いの心の動きが手にとるように理解でき、人生の伴侶として最高のパートナーとなります。`
+      ? `12年のバイオリズムが一致する「同気星」です。好調な時は最高ですが、充電期（冬の時期）も同時に来るため、落ち込む時に二人揃ってネガティブにならない強い精神力が求められます。`
       : isOpposite
-      ? `宿星の円環（六令星）において正反対に位置する「対照星」です。自分が見落としがちな視点を相手が持っており、互いを認め合えば無敵のチームとなります。`
-      : `周期のリズムが適度にズレているため、一方が充電期の時に、もう一方が上昇期で支えてあげられる理想的なリレー関係を築けます。`,
+      ? `宿星の円環で正反対に位置する「対照星」です。自分が見落とす視点を相手が持っていますが、思考回路が真逆なため、相手を理解しようとする努力を怠ると水と油になります。`
+      : `運気の波のタイミングが異なる二人です。片方が好調な時にもう片方が充電期に入るため、相手の調子が悪い時にどれだけ思いやれるかが試されます。`,
     romance: isReisuiSame
-      ? `タイミングが常に一致し、トントン拍子に関係が深まります。同じ未来を描きやすく結婚生活も安泰です。`
-      : `異なる魅力に強く惹かれ合います。相手の世界観を受け入れることで自身の器が大きく広がる豊かな恋となります。`,
+      ? `感覚が似ていて急速に距離が縮まりますが、マンネリ化や同じタイミングでのすれ違いには注意が必要です。`
+      : `自分にない魅力に惹かれますが、連絡頻度や愛情表現の温度差でモヤモヤしやすい一面があります。`,
     work: isReisuiSame
-      ? `息の合った連携で素早い意思決定ができます。同じビジョンに向かって突き進むビジネスで無類の強さを発揮します。`
-      : `得意分野が明確に分かれるため、前線とバックオフィスなど役割を分担すると何倍もの成果を生み出せます。`,
-    communication: `相手のバイオリズムの状態（充電期か好調期か）を理解して接することが秘訣。相手が疲れている時は温かく見守りましょう。`
+      ? `息の合った連携ができますが、二人とも同じ死角（見落とし）を持ちやすいため第三者のチェックが必要です。`
+      : `得意分野が異なるため役割分担すれば機能しますが、やり方を統一しようとするとストレスになります。`,
+    communication: `相手の現在のバイオリズム（好調期か充電期か）を見極めて、充電期の相手に重要な決断を迫らないことが鉄則です。`,
+    harshCaution: isReisuiSame
+      ? `【辛口注意】同じ星同士は「良い時は最高、悪い時は最悪」になりやすい諸刃の剣です。特に冬の運気（充電期）が重なる時期にお金のトラブルや感情的なケンカを起こすと、誰も止められず一気に破綻します。`
+      : isAdjacentClash
+      ? `【辛口注意】令翠学で見ると、お二人は「自分が盛り上がっている時に相手が冷めていたり、休みたい時に相手がかき乱してくる」というタイミングのズレが起きやすい要注意相性です。相手に過度な期待をすると必ず裏切られた気持ちになるため、精神的に自立していることが絶対条件です。`
+      : `【辛口注意】価値観の優先順位（仕事・お金・恋愛・自由時間）が根本的に違います。「普通はこうするでしょ」というあなたの常識は相手には一切通用しないと思って接してください。`,
+    unrecommendedTraits: `【おすすめできない危険サイン】令翠学で見ると、相手が「自分の運気が悪い時期に八つ当たりしてくる」「言い訳ばかりで行動しない」「あなたの大切な決断や挑戦に水を差す」タイプなら、一緒にいるほどあなたの宿命の開花が妨げられます。迷わず距離を置くべき相手です。`
   };
 
   // 総合相性
@@ -2442,21 +2514,24 @@ export function calculateCompatibility(
   const overallDetail: CompatibilityMethodDetail = {
     score: overallScore,
     label: "総合相性スコア",
-    starPair: "総合鑑定: 四柱推命・九星気学・令翠学の統合",
+    starPair: "総合鑑定: 四柱推命（生年月日）・令翠学（生年月日）・九星気学（生まれ年）の統合",
+    calculationBasis: "【生まれ年＋生年月日の完全統合判定】九星気学（生まれ年）と四柱推命・令翠学（生年月日）の3占術を掛け合わせた総合判定です。",
     overall: overallScore >= 85
-      ? `四柱推命・九星気学・令翠学のいずれの観点からも極めて高い調和を示しています。出逢ったこと自体が必然であるかのように、心と運気の波長がしっかりと重なり合っており、互いの人生を何倍にも豊かに高め合える素晴らしい相性です。`
-      : overallScore >= 70
-      ? `全体的にバランスが良く、安定した信頼関係を築ける好相性です。共通の目的や価値観を共有することで結びつきが一段と強まり、かけがえのないパートナーへと成長していけます。`
-      : `それぞれの占術で異なる個性と課題が現れていますが、これは互いに自立し刺激を与え合える関係を示しています。違いを面白がり、相手のペースを尊重することで長く心地よい関係が続きます。`,
+      ? `3占術の観点からも強い結びつきが見られますが、相性が良いからといって「何もしなくてもうまくいく」わけではありません。縁が強い二人ほど、甘えや慢心が出た瞬間に激しい反動が起きるため、日頃の礼儀と距離感が鍵を握ります。`
+      : overallScore >= 72
+      ? `良い部分とぶつかりやすい課題がはっきり分かれる相性です。お互いにない魅力を補い合えますが、価値観のズレを放置するとストレスが蓄積するため、ルール作りと歩み寄りが不可欠です。`
+      : `3占術で見ると、性質やペースの違いから衝突やすれ違いが起きやすい「試練と刺激の相性」です。甘い幻想は捨てて、お互いの違いを冷静に受け止め、適切な距離感を保つ工夫が求められます。`,
     romance: overallScore >= 80
-      ? `恋愛において非常に深い惹かれ合いと安心感が共存しています。自然体で過ごせる理想的な関係です。`
-      : `お互いを思いやる温かい愛情を育める相性です。日頃の感謝の言葉を大切にすることで絆がより確固たるものになります。`,
+      ? `惹かれ合う力は強いですが、相手に期待しすぎると「こんなはずじゃなかった」と不満に変わります。自立した関係を保つことが愛を長続きさせる秘訣です。`
+      : `感情の盛り上がりだけで突っ走ると火傷しやすい相性です。相手が本当に誠実に行動してくれる人か、言葉ではなく「実際の行動」を冷静に見極めてください。`,
     work: overallScore >= 75
-      ? `ビジネスや共同作業において強力なタッグを組めます。互いの強みが噛み合い、一人では達成できない大きな成果を生み出せます。`
-      : `役割分担とルールを明確にすることが成功への近道です。お互いの専門性を尊重し合うことで着実に前進できます。`,
-    communication: overallScore >= 80
-      ? `連絡の頻度や呼吸が自然と合う二人です。短文のメッセージでも温かさが伝わり、心地よい時間を共有できます。`
-      : `お互いの生活リズムを尊重したコミュニケーションが吉です。日々のちょっとした気遣いが信頼関係をしっかりと支えてくれます。`
+      ? `協力すれば大きな力を発揮しますが、お金の管理や責任の所在を曖昧にするとトラブルの元になります。`
+      : `一緒に仕事や共同作業をするなら、感情を挟まず役割とルールを明確に線引きしないと衝突します。`,
+    communication: `「察してほしい」「言わなくても分かるはず」は百害あって一利なしです。不満が小さいうちに、感情的にならず具体的な言葉で伝える習慣をつけてください。`,
+    harshCaution: overallScore >= 82
+      ? `【辛口総評・気をつけるべきこと】相性スコアが高いからこそ一番危険なのは「この人なら何を言っても・どれだけ甘えても許される」という慢心です。特に${name1}さんが我慢して尽くしすぎたり、逆に${name2}さんの顔色をうかがいすぎると、対等な関係が崩れて一気に都合のいい関係へ転落します。嫌なことは最初から「NO」と言える関係を作ってください。`
+      : `【辛口総評・気をつけるべきこと】ハッキリ言ってお二人は、ただ感情のままに付き合うと「価値観の押し付け合い」と「我慢比べ」になりやすい組み合わせです。${name1}さんが一人で気疲れして消耗するパターンに入りやすいため、相手を変えようと努力するのはやめてください。「近づきすぎず、一定の距離を保つこと」が自分を守る最大の防御策です。`,
+    unrecommendedTraits: `【辛口警告・こんな相手ならおすすめできません】もし${name2}さんに「①話し合いから逃げてだんまりを決め込む」「②自分の非を認めずあなたのせいにする（モラハラ気質）」「③お金・異性関係・時間のルーズさが直らない」という特徴が1つでもあるなら、どんなに好きでもおすすめできません。あなたの大切な時間と運気を吸い取られる前に、冷静に一線を引いてください。`
   };
 
   return {
@@ -2533,10 +2608,1566 @@ export function calculateCoupleFortune(
     };
   });
 
+  const compatibility = calculateCompatibility(birthdate1, name1, birthdate2, name2);
+
   return {
     nature: f1.nature,
+    partnerNature: f2.nature,
+    compatibility,
     fortuneExplanations: f1.fortuneExplanations,
     flows: { hundredYears },
     turningPoints: f1.turningPoints
   };
 }
+
+// ----------------------------------------------------
+// 占術別・相性の良い星回り＆おすすめできない星回り（算出基準付き）
+// ----------------------------------------------------
+export interface CompatibleStarEntry {
+  starName: string;
+  relationLabel: string;
+  birthTargetExamples: string;
+  reason: string;
+}
+
+export interface UnrecommendedStarEntry {
+  starName: string;
+  relationLabel: string;
+  birthTargetExamples: string;
+  harshReason: string;
+}
+
+export interface MethodCompatibleStarsInfo {
+  methodKey: 'nineStar' | 'fourPillars' | 'reisui';
+  methodName: string;
+  basisType: '生まれ年（立春基準）' | '生年月日（生まれた日の干支）' | '生年月日（年・月・日の運命数）';
+  basisSummary: string;
+  yourStarLabel: string;
+  goodStars: CompatibleStarEntry[];
+  badStars: UnrecommendedStarEntry[];
+  harshWarningSummary: string;
+}
+
+export interface AllMethodsCompatibleStars {
+  nineStar: MethodCompatibleStarsInfo;
+  fourPillars: MethodCompatibleStarsInfo;
+  reisui: MethodCompatibleStarsInfo;
+}
+
+const NINE_STAR_BIRTH_YEARS: Record<string, string> = {
+  '一白水星': '1963 / 1972 / 1981 / 1990 / 1999 / 2008年生まれ',
+  '二黒土星': '1962 / 1971 / 1980 / 1989 / 1998 / 2007年生まれ',
+  '三碧木星': '1961 / 1970 / 1979 / 1988 / 1997 / 2006年生まれ',
+  '四緑木星': '1960 / 1969 / 1978 / 1987 / 1996 / 2005年生まれ',
+  '五黄土星': '1959 / 1968 / 1977 / 1986 / 1995 / 2004年生まれ',
+  '六白金星': '1958 / 1967 / 1976 / 1985 / 1994 / 2003年生まれ',
+  '七赤金星': '1957 / 1966 / 1975 / 1984 / 1993 / 2002年生まれ',
+  '八白土星': '1956 / 1965 / 1974 / 1983 / 1992 / 2001年生まれ',
+  '九紫火星': '1955 / 1964 / 1973 / 1982 / 1991 / 2000年生まれ',
+};
+
+const BRANCH_BIRTH_YEARS: Record<string, string> = {
+  '子': '子年（1972 / 1984 / 1996 / 2008年）',
+  '丑': '丑年（1973 / 1985 / 1997 / 2009年）',
+  '寅': '寅年（1974 / 1986 / 1998 / 2010年）',
+  '卯': '卯年（1975 / 1987 / 1999 / 2011年）',
+  '辰': '辰年（1976 / 1988 / 2000 / 2012年）',
+  '巳': '巳年（1977 / 1989 / 2001 / 2013年）',
+  '午': '午年（1978 / 1990 / 2002 / 2014年）',
+  '未': '未年（1979 / 1991 / 2003 / 2015年）',
+  '申': '申年（1980 / 1992 / 2004 / 2016年）',
+  '酉': '酉年（1969 / 1981 / 1993 / 2005年）',
+  '戌': '戌年（1970 / 1982 / 1994 / 2006年）',
+  '亥': '亥年（1971 / 1983 / 1995 / 2007年）',
+};
+
+export function getCompatibleStarsInfo(nature: FortuneResult['nature']): AllMethodsCompatibleStars {
+  // 1. 九星気学（生まれ年＝立春基準）
+  const myStar = nature.nineStar.honmeiStar;
+  const starElemMap: Record<string, '水' | '土' | '木' | '金' | '火'> = {
+    '一白水星': '水', '二黒土星': '土', '三碧木星': '木', '四緑木星': '木',
+    '五黄土星': '土', '六白金星': '金', '七赤金星': '金', '八白土星': '土', '九紫火星': '火',
+  };
+  const elemStarsMap: Record<'水' | '土' | '木' | '金' | '火', string[]> = {
+    '水': ['一白水星'],
+    '土': ['二黒土星', '五黄土星', '八白土星'],
+    '木': ['三碧木星', '四緑木星'],
+    '金': ['六白金星', '七赤金星'],
+    '火': ['九紫火星'],
+  };
+  const myElem = starElemMap[myStar] || '水';
+  const parentElemMap: Record<'水' | '土' | '木' | '金' | '火', '水' | '土' | '木' | '金' | '火'> = {
+    '水': '金', '木': '水', '火': '木', '土': '火', '金': '土',
+  };
+  const childElemMap: Record<'水' | '土' | '木' | '金' | '火', '水' | '土' | '木' | '金' | '火'> = {
+    '水': '木', '木': '火', '火': '土', '土': '金', '金': '水',
+  };
+  const attackerElemMap: Record<'水' | '土' | '木' | '金' | '火', '水' | '土' | '木' | '金' | '火'> = {
+    '水': '土', '土': '木', '木': '金', '金': '火', '火': '水',
+  };
+  const targetElemMap: Record<'水' | '土' | '木' | '金' | '火', '水' | '土' | '木' | '金' | '火'> = {
+    '水': '火', '火': '金', '金': '木', '木': '土', '土': '水',
+  };
+
+  const parentStars = elemStarsMap[parentElemMap[myElem]];
+  const childStars = elemStarsMap[childElemMap[myElem]];
+  const biwaStars = elemStarsMap[myElem];
+  const attackerStars = elemStarsMap[attackerElemMap[myElem]];
+  const targetStars = elemStarsMap[targetElemMap[myElem]];
+
+  const nsGood: CompatibleStarEntry[] = [
+    {
+      starName: parentStars.join('・'),
+      relationLabel: '相生（あなたを助け運気を上げる大吉星）',
+      birthTargetExamples: parentStars.map(s => `${s}（${NINE_STAR_BIRTH_YEARS[s]}）`).join(' ／ '),
+      reason: `あなたの星（${myStar}）に無条件でエネルギーを与えてくれる最高の相性です。困った時に必ず助けてくれ、一緒にいるだけで精神的にも経済的にも安定します。`,
+    },
+    {
+      starName: childStars.join('・'),
+      relationLabel: '相生（あなたが力を引き出せる好相性）',
+      birthTargetExamples: childStars.map(s => `${s}（${NINE_STAR_BIRTH_YEARS[s]}）`).join(' ／ '),
+      reason: `あなたが自然体でサポートでき、相手からも深く感謝される相生関係です。結婚や長期的なパートナーとして温かい絆が育ちます。`,
+    },
+    {
+      starName: biwaStars.join('・'),
+      relationLabel: '比和（価値観・ペースが一致する同志）',
+      birthTargetExamples: biwaStars.map(s => `${s}（${NINE_STAR_BIRTH_YEARS[s]}）`).join(' ／ '),
+      reason: `同じ「${myElem}」の気を持つため、言葉にしなくても空気感や笑いのツボが合う居心地の良い相手です。`,
+    },
+  ];
+
+  const nsBad: UnrecommendedStarEntry[] = [
+    {
+      starName: attackerStars.join('・'),
+      relationLabel: '【辛口・相剋】あなたを抑えつけ消耗させる要注意星',
+      birthTargetExamples: attackerStars.map(s => `${s}（${NINE_STAR_BIRTH_YEARS[s]}）`).join(' ／ '),
+      harshReason: `五行であなたの「${myElem}」を剋する（潰す）星回りです。最初は頼もしく見えても、付き合ううちに相手のペースや自己中心的な都合に振り回され、あなたの自信と運気が吸い取られます。モラハラ的・高圧的な態度が見えるなら絶対におすすめできません。`,
+    },
+    {
+      starName: targetStars.join('・'),
+      relationLabel: '【辛口・相剋】価値観が衝突しイライラが絶えない星',
+      birthTargetExamples: targetStars.map(s => `${s}（${NINE_STAR_BIRTH_YEARS[s]}）`).join(' ／ '),
+      harshReason: `あなたが相手を剋する配置のため、相手の言動やルーズさにあなたが我慢できなくなり、キツく当たって泥沼のケンカになりやすい相性です。あなたが一生尻拭いをする羽目になりやすいため、甘い言葉に騙されないでください。`,
+    },
+  ];
+
+  // 2. 四柱推命（生年月日の日干・日支がメイン、十二支は生まれ年でも補助判定可）
+  const myDayStem = nature.fourPillars?.dayStem || '甲';
+  const myDayPillar = nature.fourPillars?.pillars?.day || '甲子';
+  const myDayBranch = myDayPillar.charAt(1) || '子';
+
+  const kangoMap: Record<string, { stem: string; desc: string }> = {
+    '甲': { stem: '己（つちのと・田園の土）', desc: '甲（大樹）が己（大地）に深く根を張る、四柱推命で最高峰の結婚・パートナー相性' },
+    '乙': { stem: '庚（かのえ・鋼鉄の剣）', desc: '乙（草花）と庚（金属）が強く惹かれ合い、互いになくてはならない唯一無二の干合相性' },
+    '丙': { stem: '辛（かのと・宝石）', desc: '丙（太陽）が辛（宝石）を輝かせる、華やかで劇的に惹かれ合う運命の干合相性' },
+    '丁': { stem: '壬（みずのえ・大海）', desc: '丁（灯火）が壬（海）の水面に美しく映える、精神的な結びつきが極めて強い干合相性' },
+    '戊': { stem: '癸（みずのと・慈雨）', desc: '戊（山岳）に癸（恵みの雨）が降り注ぎ豊かな自然を育む、安定感抜群の干合相性' },
+    '己': { stem: '甲（きのえ・大樹）', desc: '己（大地）が甲（大樹）をしっかり支え、頼り頼られる最高峰の干合相性' },
+    '庚': { stem: '乙（きのと・草花）', desc: '庚（鋼鉄）の強さを乙（草花）の優しさが包み込む、離れがたい魅力の干合相性' },
+    '辛': { stem: '丙（ひのえ・太陽）', desc: '辛（宝石）の魅力を丙（太陽）が最大限に引き出してくれる、大吉の干合相性' },
+    '壬': { stem: '丁（ひのと・灯火）', desc: '壬（大海）のスケール感を丁（灯火）が温かく照らし導く、魂の干合相性' },
+    '癸': { stem: '戊（つちのえ・山岳）', desc: '癸（雨露）を戊（大きな山）が堂々と受け止めて守ってくれる、安心感最高の干合相性' },
+  };
+
+  const stemKillerMap: Record<string, { stem: string; desc: string }> = {
+    '甲': { stem: '庚（かのえ・鋼鉄の斧）', desc: '大樹（甲）を斧（庚）でバッサリ切り倒す関係。相手の言葉のキツさに深く傷つけられやすい相性' },
+    '乙': { stem: '辛（かのと・ハサミ/宝石）', desc: '草花（乙）を刃物（辛）で摘み取る関係。プライドの高い相手に神経をすり減らされやすい相性' },
+    '丙': { stem: '壬（みずのえ・大水）', desc: '太陽（丙）を豪雨・大水（壬）が覆い隠す関係。あなたの明るさややる気を奪われやすい相性' },
+    '丁': { stem: '癸（みずのと・雨）', desc: 'ともし火（丁）を雨（癸）が消してしまう関係。相手のネガティブさや干渉で心が消沈しやすい相性' },
+    '戊': { stem: '甲（きのえ・大樹）', desc: '山（戊）の養分を大樹（甲）が吸い尽くす関係。都合よく利用されて疲れ果てやすい相性' },
+    '己': { stem: '乙（きのと・草花）', desc: '田畑（己）に草（乙）が絡みつく関係。相手の優柔不断さや依存心に振り回されやすい相性' },
+    '庚': { stem: '丙（ひのえ・猛火）', desc: '鋼（庚）を烈火（丙）で溶かす関係。感情の起伏が激しい相手に主導権を握られやすい相性' },
+    '辛': { stem: '丁（ひのと・火）', desc: '宝石（辛）を火（丁）で炙って曇らせる関係。細かい嫌味や束縛であなたの輝きが失われやすい相性' },
+    '壬': { stem: '戊（つちのえ・堤防の土）', desc: '大海（壬）を巨大な堤防（戊）でせき止める関係。自由を奪われ息苦しさを感じやすい相性' },
+    '癸': { stem: '己（つちのと・泥土）', desc: '清らかな水（癸）が泥（己）で濁る関係。相手のだらしなさや愚痴に巻き込まれて運気が落ちる相性' },
+  };
+
+  const shigoBranchMap: Record<string, string> = {
+    '子': '丑', '丑': '子', '寅': '亥', '亥': '寅', '卯': '戌', '戌': '卯',
+    '辰': '酉', '酉': '辰', '巳': '申', '申': '巳', '午': '未', '未': '午',
+  };
+  const sangoBranchMap: Record<string, string[]> = {
+    '申': ['子', '辰'], '子': ['申', '辰'], '辰': ['申', '子'],
+    '寅': ['午', '戌'], '午': ['寅', '戌'], '戌': ['寅', '午'],
+    '亥': ['卯', '未'], '卯': ['亥', '未'], '未': ['亥', '卯'],
+    '巳': ['酉', '丑'], '酉': ['巳', '丑'], '丑': ['巳', '酉'],
+  };
+  const chuuBranchMap: Record<string, string> = {
+    '子': '午', '午': '子', '丑': '未', '未': '丑', '寅': '申', '申': '寅',
+    '卯': '酉', '酉': '卯', '辰': '戌', '戌': '辰', '巳': '亥', '亥': '巳',
+  };
+
+  const shigoB = shigoBranchMap[myDayBranch] || '丑';
+  const sangoBs = sangoBranchMap[myDayBranch] || ['申', '辰'];
+  const chuuB = chuuBranchMap[myDayBranch] || '午';
+  const kangoInfo = kangoMap[myDayStem] || kangoMap['甲'];
+  const killerInfo = stemKillerMap[myDayStem] || stemKillerMap['甲'];
+
+  const fpGood: CompatibleStarEntry[] = [
+    {
+      starName: `日干が「${kangoInfo.stem}」の人`,
+      relationLabel: '干合（魂が引き寄せ合う最高峰の結婚相性）',
+      birthTargetExamples: '【判定基準：生年月日】生まれた日の十干（日干）が該当するお相手',
+      reason: `${kangoInfo.desc}です。理屈を超えて惹かれ合い、結婚や人生の伴侶としてこれ以上ない強い絆で結ばれます。`,
+    },
+    {
+      starName: `十二支が「${shigoB}（支合）」または「${sangoBs.join('・')}（三合）」の人`,
+      relationLabel: '支合・三合（現実面・生活リズムが噛み合う好相性）',
+      birthTargetExamples: `【生年月日の日支 ＆ 生まれ年の干支でも判定可】${BRANCH_BIRTH_YEARS[shigoB]} ／ ${sangoBs.map(b => BRANCH_BIRTH_YEARS[b]).join(' ／ ')}`,
+      reason: `あなたの日支（${myDayBranch}）と強く結びつく十二支です。生年月日の日柱にある人はもちろん、生まれ年の干支がこの相手でも、価値観や呼吸がピタリと合います。`,
+    },
+  ];
+
+  const fpBad: UnrecommendedStarEntry[] = [
+    {
+      starName: `十二支が「${chuuB}（七冲・正面衝突）」の人`,
+      relationLabel: '【辛口・七冲】価値観と生活習慣が真っ向衝突する危険相性',
+      birthTargetExamples: `【生年月日の日支 ＆ 生まれ年の干支ともに要注意】${BRANCH_BIRTH_YEARS[chuuB]} または生まれた日の十二支が「${chuuB}」の人`,
+      harshReason: `あなたの「${myDayBranch}」と正反対に位置し、激しくぶつかり合う「七冲」の相手です。最初は刺激的で惹かれても、同棲や結婚をするとお金の使い方・家族観・プライドが真っ向から衝突します。お互いに一歩も引かず泥沼の争いになりやすいため、おすすめできません。`,
+    },
+    {
+      starName: `日干が「${killerInfo.stem}」の人`,
+      relationLabel: '【辛口・相剋】あなたが精神的に追い詰められやすい要注意星',
+      birthTargetExamples: '【判定基準：生年月日】生まれた日の十干（日干）が該当するお相手',
+      harshReason: `${killerInfo.desc}。相手の前だと不思議と本音が言えなくなり、「私が我慢すればいい」と自己犠牲に陥りやすい危険な組み合わせです。`,
+    },
+  ];
+
+  // 3. 令翠学（生年月日すべての数字から出す運命数・12支配星）
+  const myReisui = nature.reisui?.star || '水星';
+  const rIdx = Math.max(0, REISUI_STARS.indexOf(myReisui));
+  const samePairStar = REISUI_STARS[rIdx % 2 === 0 ? rIdx + 1 : rIdx - 1] || myReisui;
+  const oppStar = REISUI_STARS[(rIdx + 6) % 12] || REISUI_STARS[0];
+  const goodHarmoniousStar1 = REISUI_STARS[(rIdx + 4) % 12] || REISUI_STARS[2];
+  const goodHarmoniousStar2 = REISUI_STARS[(rIdx + 8) % 12] || REISUI_STARS[8];
+  const badClashStar1 = REISUI_STARS[(rIdx + 3) % 12] || REISUI_STARS[3];
+  const badClashStar2 = REISUI_STARS[(rIdx + 9) % 12] || REISUI_STARS[9];
+
+  const reisuiGood: CompatibleStarEntry[] = [
+    {
+      starName: `${myReisui}・${samePairStar}`,
+      relationLabel: '同気星・兄弟星（バイオリズムが同調する最高の伴侶）',
+      birthTargetExamples: '【判定基準：生年月日】年・月・日の3つの数字すべてから算出する支配星',
+      reason: `同じエレメントと12年周期のリズムを共有する星回りです。好調な時も休むべき時も感覚が一致するため、無理なく自然体で一生寄り添えます。`,
+    },
+    {
+      starName: `${goodHarmoniousStar1}・${goodHarmoniousStar2}`,
+      relationLabel: '三合調和星（運気と金運を押し上げ合う好相性）',
+      birthTargetExamples: '【判定基準：生年月日】生年月日の運命数から算出される支配星',
+      reason: `お互いのバイオリズムの谷（充電期）を自然にカバーし合える理想的な組み合わせです。一緒にいるとチャンスや金運が広がります。`,
+    },
+    {
+      starName: `${oppStar}`,
+      relationLabel: '対照星（自分にない視点を持つ最強バディ）',
+      birthTargetExamples: '【判定基準：生年月日】生年月日の運命数から算出される支配星',
+      reason: `宿星の円環で正反対に位置するため、あなたが見落とす死角を完璧に補ってくれます。お互いを尊重すれば仕事でも結婚でも強い味方になります。`,
+    },
+  ];
+
+  const reisuiBad: UnrecommendedStarEntry[] = [
+    {
+      starName: `${badClashStar1}・${badClashStar2}`,
+      relationLabel: '【辛口・乱気流相性】タイミングが噛み合わず足を引っ張られる星',
+      birthTargetExamples: '【判定基準：生年月日】生年月日の運命数から算出される支配星',
+      harshReason: `あなたが前に進みたい時に水を差されたり、あなたが疲れている時に限ってトラブルやワガママを持ち込まれやすい相性です。一緒にいた後にどっと疲労感が出るなら、あなたの運気を下げる相手なので距離を置いてください。`,
+    },
+  ];
+
+  return {
+    nineStar: {
+      methodKey: 'nineStar',
+      methodName: '九星気学',
+      basisType: '生まれ年（立春基準）',
+      basisSummary: '九星気学の本命星は「生まれ年（立春2月4日頃〜翌年節分まで）」だけで決まります。お相手の詳しい誕生日が分からなくても、生まれ年（西暦・年齢）さえ分かればその場で相性を判定できます！',
+      yourStarLabel: `あなたの本命星：${myStar}（五行：${myElem}）`,
+      goodStars: nsGood,
+      badStars: nsBad,
+      harshWarningSummary: `【九星気学の辛口鉄則】${attackerStars.join('・')}年生まれの相手で、少しでも「上から目線・話を聞かない・謝らない」態度がある人は、あなたを都合よく使って運気を奪うため絶対におすすめできません。`,
+    },
+    fourPillars: {
+      methodKey: 'fourPillars',
+      methodName: '四柱推命',
+      basisType: '生年月日（生まれた日の干支）',
+      basisSummary: '四柱推命の本格的な相性は、生まれ年ではなく「生年月日すべてから算出する生まれた日の星（日干・日支）」で決まります（※十二支の相性は、相手の「生まれ年の干支」でも補助的に見ることができます）。',
+      yourStarLabel: `あなたの日柱：${myDayPillar}（日干：${myDayStem} ／ 日支：${myDayBranch}）`,
+      goodStars: fpGood,
+      badStars: fpBad,
+      harshWarningSummary: `【四柱推命の辛口鉄則】「${chuuB}年（または${chuuB}の日）」生まれの相手や、日干「${killerInfo.stem.slice(0, 1)}」の相手とは、言葉の端々やお金の感覚で激しく衝突しがちです。情に流されて我慢し続けると心が壊れるため要注意です。`,
+    },
+    reisui: {
+      methodKey: 'reisui',
+      methodName: '令翠学',
+      basisType: '生年月日（年・月・日の運命数）',
+      basisSummary: '令翠学の12支配星は、生まれ年だけでは決まらず「生年月日（年・月・日の3つの数字の掛け合わせ）」から運命数を割り出して判定します。必ずお相手の正確な生年月日で見てください。',
+      yourStarLabel: `あなたの支配星：${myReisui}（${nature.reisui?.yinYang || ''}）`,
+      goodStars: reisuiGood,
+      badStars: reisuiBad,
+      harshWarningSummary: `【令翠学の辛口鉄則】「${badClashStar1}・${badClashStar2}」を持つ相手や、現在「充電期（冬の運気）」に入っていて自暴自棄になっている相手に深入りすると、あなたの運気まで道連れに急降下します。`,
+    },
+  };
+}
+
+// ----------------------------------------------------
+// 初心者占い師向け・そのまま伝えられる総合ガイド生成
+// ----------------------------------------------------
+export interface HearingQuestionItem {
+  question: string;
+  purpose: string;
+  followUpHint: string;
+}
+
+export interface NextSessionProposalItem {
+  title: string;
+  timingBadge: string;
+  talkScript: string;
+}
+
+export interface HarshCompatibilityReview {
+  title: string;
+  harshCautions: string[]; // 気をつけた方がいいこと（辛口）
+  unrecommendedPartnerTraits: string[]; // おすすめできない相手の特徴・危険サイン（辛口）
+  talkScript: string; // そのまま使える辛口トーク例
+}
+
+export interface BeginnerFriendlyGuide {
+  clientName: string;
+  catchphrase: string;
+  compatibleStars: AllMethodsCompatibleStars;
+  harshCompatibilityReview: HarshCompatibilityReview;
+  personality: {
+    summary: string;
+    strengths: string[];
+    talkScript: string;
+  };
+  relationships: {
+    cautions: string[];
+    tips: string;
+    talkScript: string;
+  };
+  work: {
+    suitableJobs: string[];
+    currentJobMatch: string;
+    cautions: string;
+    futureFlow: string;
+    talkScript: string;
+  };
+  romance: {
+    suitablePartner: string;
+    partnerAdvice: string;
+    cautions: string;
+    futureFlow: string;
+    talkScript: string;
+  };
+  family: {
+    cautions: string;
+    familyAdvice: string;
+    futureFlow: string;
+    talkScript: string;
+  };
+  health: {
+    cautions: string;
+    refreshTip: string;
+    futureFlow: string;
+    talkScript: string;
+  };
+  overall: {
+    summary: string;
+    keyPoint: string;
+    talkScript: string;
+  };
+  troubleAdvice: {
+    hasSpecificTrouble: boolean;
+    empatheticOpening: string;
+    concreteAdvice: string;
+    actionSteps: string[];
+    hearingQuestions: HearingQuestionItem[];
+  };
+  nextSessionProposals: NextSessionProposalItem[];
+}
+
+export function generateBeginnerGuide(
+  result: FortuneResult,
+  clientName: string,
+  consultation?: {
+    familyStructure?: string;
+    crushOrPartner?: string;
+    currentJob?: string;
+    currentTroubles?: string;
+    previousTroubles?: string;
+    hearingMemo?: string;
+  },
+  partnerName?: string,
+  isCompatibilityMode?: boolean
+): BeginnerFriendlyGuide {
+  const displayName = clientName ? `${clientName}さん` : 'お客様';
+  const partnerDisplay = partnerName ? `${partnerName}さん` : 'お相手';
+  const { nineStar, fourPillars, reisui, overall } = result.nature;
+
+  const familyText = consultation?.familyStructure?.trim() || '';
+  const partnerText = consultation?.crushOrPartner?.trim() || (partnerName ? `${partnerName}さん` : '');
+  const jobText = consultation?.currentJob?.trim() || '';
+  const troubleText = consultation?.currentTroubles?.trim() || '';
+  const previousTroubleText = consultation?.previousTroubles?.trim() || '';
+  const hearingMemoText = consultation?.hearingMemo?.trim() || '';
+
+  const compatibleStars = getCompatibleStarsInfo(result.nature);
+
+  // =========================================================================
+  // 相性診断モード時：二人の相性の性質・総合鑑定ガイド（辛口警告付き）を生成
+  // =========================================================================
+  if (isCompatibilityMode && result.partnerNature) {
+    const p2 = result.partnerNature;
+    const comp = result.compatibility;
+    const coupleLabel = `${displayName} × ${partnerDisplay}`;
+    const p1Catch = fourPillars.dayStemNature || '自然体の輝き';
+    const p2Catch = p2.fourPillars.dayStemNature || '誠実な輝き';
+    const compScore = comp?.score ?? 80;
+
+    // 1. 二人の性格と相性の本質
+    const cPersonalitySummary = `${displayName}は「${p1Catch}（${nineStar.honmeiStar}・${reisui.star}）」、${partnerDisplay}は「${p2Catch}（${p2.nineStar.honmeiStar}・${p2.reisui.star}）」の性質を持っています。${comp?.overall || 'お互いにない魅力と課題を持った二人です。'}`;
+    const cStrengths = [
+      `${displayName}の本質：${nineStar.strengths[0] || '丁寧な気配り'}（反面、抱え込みやすい）`,
+      `${partnerDisplay}の本質：${p2.nineStar.strengths[0] || 'マイペースな行動力'}（反面、頑固で不器用）`,
+      `四柱推命（生年月日）：${comp?.methods.fourPillars.starPair || ''}`,
+      `九星気学（生まれ年）：${comp?.methods.nineStar.starPair || ''}`,
+    ];
+    const cPersonalityTalk = `「お二人の生まれ持った性質と相性を見ると、${displayName}は『${p1Catch}』のように細やかに気を配るタイプ、一方の${partnerDisplay}は『${p2Catch}』のように自分のペースやこだわりを強く持ったタイプです。自分にないものを持っているからこそ強く惹かれ合いますが、実は『普通にしているだけで勝手に分かり合える』ような甘い相性ではありません。お互いの取扱説明書を知っておくことがすごく大事な二人ですよ。」`;
+
+    // 2. 二人の人間関係・コミュニケーションで気をつけること（辛口）
+    const cRelationshipCautions = [
+      `【辛口】${displayName}が「嫌われたくない」と本音を飲み込み続け、${partnerDisplay}を増長させて「何をしても許される都合のいい人」に成り下がること`,
+      `【辛口】${partnerDisplay}の言葉足らずやマイペースさを勝手に深読みして不安になり、感情的な長文LINEや試すような態度で自爆すること`,
+      `【辛口】「言わなくても察してくれるはず」と期待して我慢を溜め込み、ある日突然キレて関係をぶち壊すこと`,
+    ];
+    const cRelationshipTips = `${comp?.methods.overall.harshCaution || comp?.communication || ''} 遠慮や察し合いは一切捨てて、ダメなことは最初から「それは嫌だ」と冷静に線を引くことが、結果的に${partnerDisplay}から大事にされる唯一の方法です。`;
+    const cRelationshipTalk = `「少し辛口でお伝えしますね。お二人が一番気をつけないといけないのは、『${displayName}が我慢していい人を演じすぎること』です。${partnerDisplay}の星（${p2.nineStar.honmeiStar}・${p2.reisui.star}）は、相手が何でも受け入れてくれると思うと、悪気なくどんどん甘えて自己中心的になりやすいクセがあります。『察してほしい』は絶対に通用しない相手なので、嫌なことは最初から笑顔でハッキリ断るくらいの方が、かえって大事にされますよ。」`;
+
+    // 3. 仕事・協力・お金の相性
+    const cSuitableRoles = [
+      `${displayName}の担当：${nineStar.suitableJobs[0] || '計画・管理・細かいケア'}`,
+      `${partnerDisplay}の担当：${p2.nineStar.suitableJobs[0] || '推進・外回り・突破力'}`,
+      `鉄則：お金の管理と決定権のルールを最初に紙に書いて決めること`,
+    ];
+    const cWorkMatch = `${comp?.work || ''} 二人で何かを進める時は、得意分野がはっきり分かれるため役割分担をすれば強いタッグになります。`;
+    const cWorkCautions = `【辛口】お金の管理や責任の所在を「なあなあ」にすると必ず揉めます。特に大きな出費や契約事を${partnerDisplay}任せにせず、数字とルールはシビアに共有してください。`;
+    const cWorkFutureFlow = `今年（2026年）は二人で具体的な目標金額や期限を決めると形になりやすい時期ですが、口約束だけで進めると途中でグダグダになるので注意してください。`;
+    const cWorkTalk = `「お二人が仕事やお金の管理で協力する時は、『なあなあの口約束をしないこと』が鉄則です。得意なことが違うので役割分担をすればすごく強いのですが、同じ作業を一緒にやったりお金の管理を曖昧にすると、お互いにイライラして衝突します。最初から担当とルールをきっちり分けておくのが成功の秘訣ですよ。」`;
+
+    // 4. 恋愛・パートナーシップ相性（辛口）
+    const cRomanceSuitable = `${comp?.romance || ''}`;
+    const cRomanceAdvice = `追いかけすぎると逃げる星回りです。${displayName}が相手中心の生活になるのをやめ、自分の仕事や趣味を楽しんで「少し捕まえにくい女性（男性）」でいる方が、${partnerDisplay}は本気で追いかけてきます。`;
+    const cRomanceCautions = `【辛口】「好きだから何でも許す」「相手に合わせる」のは今すぐやめてください。連絡頻度やデートのドタキャン、曖昧な態度を許し続けると、一生セカンドや都合のいい関係から抜け出せなくなります。言葉ではなく「あなたのためにどれだけ時間と労力を使ったか」という行動だけを見て判断してください。`;
+    const cRomanceFutureFlow = `今年から来年にかけて二人の関係に白黒がつきやすい転機が来ます。特に「${result.turningPoints.overall.marriage.year}」前後は、本物の縁なら結婚・進展し、偽物の縁なら自然淘汰される分岐点です。`;
+    const cRomanceTalk = `「恋愛面もハッキリ辛口でお伝えしますね。${partnerDisplay}との恋で一番やってはいけないのは、『相手中心になって尽くしすぎること』です。${partnerDisplay}は、手に入ったと思うと安心しておろそかにしやすい星を持っています。もし相手が口先ばかりで誠実な行動が伴わないなら、追いかけずに一歩引いてください。それでも相手が必死に追いかけてくるかどうかで、本気度がはっきり分かりますよ。」`;
+
+    // 5. 家庭・結婚相性（辛口）
+    const cFamilyCautions = `【辛口】結婚や同棲をする場合、最初に家事・育児・生活費の分担を徹底的に決めておかないと、${displayName}ばかりがワンオペで全てを背負い込み、数年後に「こんなはずじゃなかった」と後悔する配置です。`;
+    const cFamilyAdvice = `${familyText ? `現在のご家族環境（${familyText}）を踏まえても、` : ''}お互いに一人の時間と空間（別々の部屋や趣味の時間）を確保し、干渉しすぎない「自立型の家庭」を作れば長続きします。`;
+    const cFamilyFutureFlow = `将来の話をした時に、${partnerDisplay}が具体的な時期や行動を示さずにはぐらかす場合は要注意です。今年中に具体的なライフプランを話し合えるかどうかが試金石になります。`;
+    const cFamilyTalk = `「もしお二人が結婚や同居を考えるなら、愛だけで突っ走るのは危険です。${displayName}は家庭に入ると自分が無理をしてでも完璧にこなそうとしてしまいますが、それをやると${partnerDisplay}は何もしない人になってしまいます。結婚前に『お金の価値観』『家事の分担』『親族との距離感』をシビアに話し合って、ちゃんと向き合える相手かどうかを見極めてくださいね。」`;
+
+    // 6. お互いの癒やし・健康＆メンタル支え合い運
+    const cHealthCautions = `【辛口】${partnerDisplay}の不機嫌やストレスを${displayName}が真正面から受け止めすぎると、${displayName}の方が睡眠不足や胃腸の不調、自律神経の乱れで倒れてしまいます。相手の機嫌は相手の責任だと割り切ってください。`;
+    const cHealthRefresh = `一緒にいて息が詰まる時は無理に会わず、別々に過ごしてリフレッシュする時間を取ることが二人の関係を長持ちさせます。`;
+    const cHealthFutureFlow = `今年は感情の波が体調に直結しやすい年です。「会った後に元気が出るか、それともどっと疲れるか」をご自身の体でチェックしてください。`;
+    const cHealthTalk = `「健康とメンタル面で気をつけてほしいのは、${partnerDisplay}のペースに巻き込まれて${displayName}が気疲れしてしまうことです。もしお相手と会った後に毎回どっと疲れたり、連絡を待つだけで眠れなくなるなら、それは今の距離感が間違っているサインです。まずはご自身の心と体の健康を最優先にしてくださいね。」`;
+
+    // 7. 二人の総合相性運まとめ
+    const cOverallSummary = `3占術（四柱推命・九星気学・令翠学）を統合すると、${coupleLabel}の相性スコアは${compScore}点です。惹かれ合う縁は強いものの、「お互いのエゴや甘えをぶつけ合うと一気に壊れ、自立して尊重し合えば最強のパートナーになる」というメリハリの激しい相性です。`;
+    const cOverallKeyPoint = `「尽くしすぎない・察してちゃんにならない・ダメなことはNOと言う」の3つを守ることが、二人の関係を守る絶対条件です。`;
+    const cOverallTalk = `「二人の相性のまとめです。お二人は強いご縁がありますが、それは『我慢すればうまくいく縁』ではなく、『対等に本音で向き合えるか試される縁』です。${displayName}が自分を犠牲にするのをやめて、堂々と自分の軸を持った時に初めて、${partnerDisplay}と本当に幸せな関係が築けますよ！」`;
+
+    // 辛口・おすすめできない相手＆要注意ポイント総括
+    const harshReview: HarshCompatibilityReview = {
+      title: `【辛口診断】${partnerDisplay}との相性で気をつけるべきこと＆おすすめできない危険サイン`,
+      harshCautions: [
+        comp?.methods.fourPillars.harshCaution || '',
+        comp?.methods.nineStar.harshCaution || '',
+        comp?.methods.reisui.harshCaution || '',
+      ].filter(Boolean),
+      unrecommendedPartnerTraits: [
+        `話し合いをしようとすると不機嫌になる・無視する・話をすり替えて${displayName}を悪者にする場合（モラハラ化の危険大）`,
+        `「忙しい」「また今度ね」と口先だけで、3ヶ月以上具体的な行動や将来の約束を果たさない場合（都合のいい関係止まりの危険）`,
+        `お金の貸し借り、ギャンブル、異性関係のルーズさ、または${displayName}の仕事や人間関係を否定して孤立させようとする場合（運気を奪う相剋の悪癖）`,
+      ],
+      talkScript: `「ここで占い師として、${displayName}が絶対に損をしないようにあえて辛口でお伝えしますね。お二人の星回りを見ると、もし${partnerDisplay}に『話し合いから逃げて不機嫌でコントロールしようとする』『口先だけで行動が伴わない』『自分の非を絶対に認めない』という態度があるなら、正直おすすめできません。そのまま我慢して付き合い続けると、${displayName}の運気も自己肯定感もどんどん削られてしまいます。逆に、耳の痛いことを伝えてもちゃんと向き合って行動を変えてくれるなら、本物のパートナーになります。ここを冷静に見極めてくださいね。」`,
+    };
+
+    // 8. 二人のお悩みに対する具体的なアドバイス ＆ ヒアリング質問提案
+    const activeTrouble = troubleText || previousTroubleText;
+    const cEmpatheticOpening = activeTrouble
+      ? `お二人の関係に関する「${activeTrouble.replace(/\n/g, ' / ')}」というご相談について、甘い気休めではなく、二人の星回りから見た現実的かつ具体的な解決策をお伝えします。`
+      : `${coupleLabel}の関係で後悔しないための具体的なアドバイスと、本音を見極めるヒアリング質問をご案内します。`;
+
+    const cAdviceParagraphs: string[] = [];
+    if (previousTroubleText && troubleText) {
+      cAdviceParagraphs.push(
+        `【前回のご相談からの変化】前回は「${previousTroubleText.replace(/\n/g, ' / ')}」について悩まれていましたが、今回「${troubleText}」という状況になっているのは、お二人の関係で「曖昧にしていた課題」にいよいよ決着をつける時期が来ているサインです。`
+      );
+    }
+    if (activeTrouble) {
+      cAdviceParagraphs.push(
+        `【二人の星から見た辛口・現実的解決策】「${activeTrouble.replace(/\n/g, ' / ')}」というお悩みに対して、一番やってはいけないのは「私がもっと我慢すれば変わるかも」と待ち続けることです。${partnerDisplay}の星（${p2.nineStar.honmeiStar}・日干${p2.fourPillars.dayStem}・${p2.reisui.star}）は、言葉でハッキリ境界線を示されない限り、今のままでいいと甘え続ける性質があります。`
+      );
+    }
+    cAdviceParagraphs.push(
+      `【今月の具体的なアプローチ】感情的に責めたり泣いたりするのではなく、落ち着いたトーンで「私はこうしたい」「これが続くなら悲しいから距離を置く」と、短くハッキリ伝えて一歩引いてみてください。そこで相手が慌てて行動を改めるか、それとも逆ギレや逃亡をするかで、今後の価値が100%判明します。`
+    );
+    if (hearingMemoText) {
+      cAdviceParagraphs.push(
+        `【ヒアリング内容（${hearingMemoText}）を踏まえた補足】今のお話を聞く限り、${displayName}がかなり気を使って消耗されています。期限（いつまでにどうならなければ次へ行くか）を心の中で決めて動くことが何より大切です。`
+      );
+    }
+
+    const cActionSteps = [
+      `${partnerDisplay}の「言葉」ではなく「直近1ヶ月の実際の行動」だけを紙に書き出して冷静に採点する`,
+      `相手に合わせすぎるのをやめ、連絡のペースや会う頻度を「${displayName}が心地よいペース」に引き戻す`,
+      `どうしても譲れない条件と期限（例：〇月までに進展・改善がなければ距離を置く）を自分の中で決める`,
+    ];
+
+    const cHearingQuestions: HearingQuestionItem[] = [
+      {
+        question: `「ぶっちゃけでお聞きしますが、${partnerDisplay}と一緒にいる時、『安心感・幸せ』と『不安・気疲れ』の割合は何対何くらいですか？」`,
+        purpose: 'クライアントが我慢や執着でボロボロになっていないか、現実の消耗度合いを直視してもらうため',
+        followUpHint: '不安や気疲れが半分を超えているなら、「それは相性の悪癖（相剋）が出ています。今のやり方を変える必要がありますよ」と辛口で切り込んでください。',
+      },
+      {
+        question: `「これまで${partnerDisplay}に不満やお願いを伝えた時、相手は『ちゃんと話し合って行動を変えてくれる人』でしたか？ それとも『不機嫌になる・はぐらかす人』でしたか？」`,
+        purpose: 'おすすめできない相手（モラハラ・逃亡型・口先だけ型）かどうかを判定するため',
+        followUpHint: '後者だった場合は「星回りから見ても、あなたが我慢し続けるとどんどん悪化します。一度毅然と突き放すくらいが正解です」と伝えてください。',
+      },
+      {
+        question: `「もし親友が今の${displayName}と全く同じ状況で悩んでいたら、${displayName}はその親友に『その人と付き合い続けなよ』と勧めますか？ それとも『やめておきなよ』と止めますか？」`,
+        purpose: '恋愛フィルターを外して、客観的に相手がおすすめできる人物か気づいてもらうため',
+        followUpHint: '「やめておきなよと言う」と答えたら、「それが${displayName}の本当の直感ですよ！」と背中を押してあげてください。',
+      },
+      {
+        question: `「半年後・1年後までに${partnerDisplay}との関係がどう変わっていなかったら、きっぱり見切りをつけますか？」`,
+        purpose: 'ダラダラと都合のいい関係が続くのを防ぎ、次回の鑑定日（決断の時期）を設定するため',
+        followUpHint: '運気の転機（来月や数ヶ月後）を期限に設定し、「そこまでに相手の行動がどう変わるか一緒に見極めましょう」と提案してください。',
+      },
+    ];
+
+    const nextMonthInfo = result.fortuneExplanations.overall.nextMonth;
+    const cNextProposals: NextSessionProposalItem[] = [
+      {
+        title: '① 一歩引いた後の「相手の本性・反応チェック」の提案',
+        timingBadge: '2週間〜1ヶ月後がおすすめ',
+        talkScript: `「今日お話しした通り、少し尽くすのをやめて一歩引いてみると、${partnerDisplay}の『本当の人間性と本気度』が必ず行動に出ます。2週間〜1ヶ月後にその反応を教えていただければ、このまま進むべきか、見切りをつけるべきかハッキリ判定できますので、また作戦会議に来てくださいね！」`,
+      },
+      {
+        title: '② 二人の運気がぶつかる・動く来月の転機に合わせた提案',
+        timingBadge: `${nextMonthInfo.period}頃がおすすめ`,
+        talkScript: `「来月（${nextMonthInfo.period}）はお二人の関係にとって白黒がつきやすい重要な時期に入ります。感情的に動くと失敗しやすい月なので、動く前に『いつ・どんなLINEを送るか』を一緒に決めに、来月頭にまたいらしてください！」`,
+      },
+      {
+        title: '③ 本当に相性の良い「別の候補・新しい出会い」の時期鑑定の提案',
+        timingBadge: '次回テーマの予告',
+        talkScript: `「今回は${partnerDisplay}との相性を辛口も含めてしっかり見ましたが、実は${displayName}には本来もっと無条件で愛されて運気を上げてくれる『相生・干合の星回り』のお相手も存在します。次回は${partnerDisplay}の経過を見つつ、${displayName}が本当に幸せになれる最高の出会いの時期も詳しく占ってみましょう！」`,
+      },
+    ];
+
+    return {
+      clientName: coupleLabel,
+      catchphrase: `${coupleLabel}の相性統合テーマ`,
+      compatibleStars,
+      harshCompatibilityReview: harshReview,
+      personality: {
+        summary: cPersonalitySummary,
+        strengths: cStrengths,
+        talkScript: cPersonalityTalk,
+      },
+      relationships: {
+        cautions: cRelationshipCautions,
+        tips: cRelationshipTips,
+        talkScript: cRelationshipTalk,
+      },
+      work: {
+        suitableJobs: cSuitableRoles,
+        currentJobMatch: cWorkMatch,
+        cautions: cWorkCautions,
+        futureFlow: cWorkFutureFlow,
+        talkScript: cWorkTalk,
+      },
+      romance: {
+        suitablePartner: cRomanceSuitable,
+        partnerAdvice: cRomanceAdvice,
+        cautions: cRomanceCautions,
+        futureFlow: cRomanceFutureFlow,
+        talkScript: cRomanceTalk,
+      },
+      family: {
+        cautions: cFamilyCautions,
+        familyAdvice: cFamilyAdvice,
+        futureFlow: cFamilyFutureFlow,
+        talkScript: cFamilyTalk,
+      },
+      health: {
+        cautions: cHealthCautions,
+        refreshTip: cHealthRefresh,
+        futureFlow: cHealthFutureFlow,
+        talkScript: cHealthTalk,
+      },
+      overall: {
+        summary: cOverallSummary,
+        keyPoint: cOverallKeyPoint,
+        talkScript: cOverallTalk,
+      },
+      troubleAdvice: {
+        hasSpecificTrouble: Boolean(activeTrouble || hearingMemoText),
+        empatheticOpening: cEmpatheticOpening,
+        concreteAdvice: cAdviceParagraphs.join('\n\n'),
+        actionSteps: cActionSteps,
+        hearingQuestions: cHearingQuestions,
+      },
+      nextSessionProposals: cNextProposals,
+    };
+  }
+
+  // 1人用ガイドでも「辛口・おすすめできない相手＆要注意ポイント」を生成
+  const singleHarshReview: HarshCompatibilityReview = {
+    title: `【辛口警告】${displayName}が絶対におすすめできない相手・気をつけるべき恋愛の罠`,
+    harshCautions: [
+      compatibleStars.nineStar.harshWarningSummary,
+      compatibleStars.fourPillars.harshWarningSummary,
+      compatibleStars.reisui.harshWarningSummary,
+    ],
+    unrecommendedPartnerTraits: [
+      `あなたの優しさと責任感につけ込んで、お金・家事・感情のケアをすべて丸投げしてくる依存体質な相手`,
+      `機嫌が悪いと黙り込んだり高圧的な態度を取り、「お前が悪い」と罪悪感を植え付けてくるモラハラ気質の相手`,
+      `口先では「好き」「大事にする」と言いながら、約束や時間を守らず、あなたを不安にさせてばかりの相手`,
+    ],
+    talkScript: `「ここで、${displayName}が変な相手に引っかかって苦労しないように、あえて辛口でお伝えしますね。${displayName}は優しくて我慢強いので、『私が支えてあげなきゃ』とダメンズや自己中心的な人を引き寄せやすい一面があります。特に上記に出ている『相剋・七冲』の星回り（生まれ年・生年月日）の人で、少しでも高圧的だったりお金や時間にルーズな人は絶対におすすめできません！${displayName}を本当に幸せにするのは、不安にさせる人ではなく、行動で安心をくれる人だけですよ。」`,
+  };
+
+  // 専門用語を日常語に変換したキャッチフレーズ
+  const natureCatch = fourPillars.dayStemNature || '自然体の輝き';
+  const cleanStrengths = [
+    ...(nineStar.strengths.slice(0, 2)),
+    ...(fourPillars.strengths.slice(0, 1)),
+    ...(reisui.strengths.slice(0, 1)),
+  ];
+
+  // 1. 性格
+  const personalitySummary = `${displayName}は、「${natureCatch}」のように芯がしっかりしていて、周りから自然と頼りにされる魅力を持った方です。普段は穏やかで気配り上手ですが、自分の中に確かなこだわりと責任感を持っています。`;
+  const personalityTalk = `「${displayName}の生まれ持った性質を一言でいうと、『優しさと芯の強さをあわせ持った頑張り屋さん』です。周りからは落ち着いていて頼りになる人に見られやすいですが、実は繊細で、人の気持ちをすごくよく察する方ではないですか？ 一度やると決めたことは最後までやり抜く素晴らしい力を持っていますよ。」`;
+
+  // 2. 人間関係で気をつけること
+  const relationshipCautions = [
+    '周りの空気を読みすぎて、自分の本音や「しんどい」という気持ちを我慢してしまうこと',
+    '責任感が強いあまり、「自分がやった方が早い」と一人で抱え込んでしまうこと',
+    '相手に気を遣いすぎて疲れてしまい、ある日突然すべての連絡を遮断したくなること',
+  ];
+  const relationshipTips = `${nineStar.communication} 特に「全部自分で背負わなくていい」と心に決めて、7割くらいの力で人と接すると人間関係がぐっと楽になります。`;
+  const relationshipTalk = `「人間関係で一番気をつけてほしいのは、『いい人を頑張りすぎないこと』です。${displayName}は相手の顔色や空気をすぐ察知できるので、無意識のうちに自分の言いたいことを飲み込んでしまいがちです。頼まれると断れないところがあるので、『今はここまでなら手伝えるよ』と最初に線を引くだけで、ストレスが劇的に減りますよ。」`;
+
+  // 3. 仕事運
+  const suitableJobsList = Array.from(new Set([
+    ...nineStar.suitableJobs.slice(0, 2),
+    ...fourPillars.suitableJobs.slice(0, 2),
+    ...reisui.suitableJobs.slice(0, 1),
+  ]));
+  const currentJobMatch = jobText
+    ? `現在のお仕事（${jobText}）では、${displayName}の「丁寧な気配り」と「責任感の強さ」が現場の信頼を支える大きな武器になります。言われた作業をこなすだけでなく、独自の工夫や人へのフォロー役で特に評価が高まります。`
+    : `${fourPillars.suitableJobDetail} 自分のペースで専門性を高められる環境や、人から直接「ありがとう」と感謝される役割で才能が開花します。`;
+  const workCautions = `完璧を求めすぎてオーバーワークになりやすい点に注意してください。「80点できたら十分合格」と考えて、周囲にうまく頼ることが仕事運アップの鍵です。`;
+  const workFutureFlow = `今年（2026年）は「これまでの頑張りが評価され、次のステージへ道が開ける流れ」に入っています。${overall.yearFlows.thisYear.work} 来年（2027年）に向けては、さらに自分の得意分野を伸ばすチャンスが広がります。`;
+  const workTalk = jobText
+    ? `「お仕事運についてお伝えしますね。今の『${jobText}』というお仕事でも、${displayName}の面倒見の良さと丁寧さはすごく活かされていますよ。気をつけることは、真面目すぎて人の分まで仕事を抱え込んでしまうこと。今年はこれまでの努力が認められやすい追い風の時期なので、一人で無理をせず周りを巻き込むと、さらに良い流れに乗れますよ。」`
+    : `「お仕事運を見ると、${displayName}は人をサポートしたり、専門的なスキルをコツコツ磨くお仕事がすごく向いています。気をつけることは、完璧主義になって自分を追い込みすぎないこと。今年はこれまでの頑張りが形になりやすい時期なので、新しい挑戦や環境の見直しにもとても良い流れが来ていますよ。」`;
+
+  // 4. 恋愛運
+  const suitablePartnerDesc = `表面的なノリの良さよりも、「言葉に裏表がなく誠実な人」「${displayName}の頑張りを認めて、穏やかに話を聞いてくれる包容力のある人」と相性が抜群です。`;
+  const partnerAdvice = partnerText
+    ? `お相手（${partnerText}）との関係では、遠慮して本音を隠すよりも「私はこうしてもらえると嬉しいな」と素直に可愛く伝えることが二人の距離をぐっと縮めます。`
+    : `これから出会うお相手は、最初から燃え上がるような刺激的な恋よりも、「一緒にいてホッとする」「自然体で話せる」と感じる人の中に本命が隠れています。`;
+  const romanceCautions = `相手のペースに合わせすぎて自分の気持ちを後回しにしたり、「どうせ言ってもわかってくれない」とすねて心のシャッターを閉めてしまうことに気をつけましょう。`;
+  const romanceFutureFlow = `${overall.yearFlows.thisYear.romance} 特に今後の婚期・パートナー運の大きな波として「${result.turningPoints.overall.marriage.year}」前後に強い追い風が巡ってきます。`;
+  const romanceTalk = partnerText
+    ? `「恋愛運についてですね。${displayName}は本来、誠実で穏やかに見守ってくれるお相手ととても相性が良い方です。今気になっている『${partnerText}』とのことでも、嫌われないようにと我慢しすぎるより、嬉しいことや小さなお願いを素直に言葉にするのがポイントです。今年は心の距離が深まりやすい良い運気ですよ。」`
+    : `「恋愛運を見ると、${displayName}に向いているのは、刺激的で振り回してくる人よりも『穏やかで誠実に向き合ってくれる安心感のある人』です。気をつけることは、相手に気を遣いすぎて疲れてしまうこと。素の自分で笑える相手を選ぶと、今年から来年にかけてとても温かいご縁が育っていきますよ。」`;
+
+  // 5. 家庭運
+  const familyCautions = `家族や身近な人に対して「私がしっかりしなきゃ」と母親・大黒柱のように背負い込みすぎないことが大切です。家族だからこそ、弱音や甘えを見せることで家庭内の空気が柔らかくなります。`;
+  const familySpecificAdvice = familyText
+    ? `現在の家族構成（${familyText}）の中でも、${displayName}が家庭の空気を明るくする要（かなめ）になっています。少し自分のための一人時間や息抜きの時間を作ることで、ご家族にもさらに優しく接することができます。`
+    : `家庭やプライベートな空間を「自分が一番リラックスできる居場所」に整えることで、外での仕事運や対人運も大きく底上げされます。`;
+  const familyFutureFlow = `今年は家族間の絆が深まり、お祝い事や嬉しいニュースが増えやすい温かい流れです。来年に向けては、住環境を整えたり家族で新しい習慣を始めるとさらに運気が安定します。`;
+  const familyTalk = familyText
+    ? `「家庭運についてですが、今『${familyText}』という環境の中で、${displayName}がすごく頑張って家の空気を支えていらっしゃいますね。気をつけることは、家族のために自分のことを一番後回しにしてしまうこと。${displayName}が笑顔でリラックスしていることが家族全体の運気を上げる一番の鍵なので、家事や役割は少しずつ手抜きして大丈夫ですよ。」`
+    : `「家庭運はとても温かい星を持っています。気をつけることは、身内に対してほど遠慮して我慢するか、逆に言わなくていい一言を我慢の限界でぶつけてしまうこと。日頃から『ありがとう』と『ちょっと手伝って』をこまめに伝えると、これからさらに居心地の良い家庭運になっていきますよ。」`;
+
+  // 6. 健康運
+  const healthCautions = `気疲れからくる「睡眠の質の低下」「胃腸の疲れ」「首・肩のこり・冷え」に出やすい体質です。体が疲れているのに気力で動けてしまうため、早めの休養が何より大切です。`;
+  const healthRefreshTip = `湯船にゆっくり浸かって体を温めること、スマホを置いて頭を空っぽにする時間を作ること、自然の多い場所やカフェで一人の時間を持つことが最高の厄除け・リフレッシュになります。`;
+  const healthFutureFlow = `今年は活動量が増える分、季節の変わり目に疲れが出やすい流れです。「少し疲れたな」と感じたら無理をせず予定を空けて休むことで、大きな不調を防いで元気に過ごせます。`;
+  const healthTalk = `「健康運で気をつけてほしいのは、『気疲れと冷え、そして睡眠不足』です。${displayName}は責任感で動けてしまうので、気づいた時には電池切れになりやすいんです。今年は特に頭を休める時間と、お風呂でしっかり温まる習慣を意識してくださいね。それだけで運気の巡りがぐっと良くなります。」`;
+
+  // 7. 総合運（全体的なこと）
+  const overallSummary = `全体を通して見ると、${displayName}はこれまで周りに気を配りながら本当によく頑張ってこられました。去年の「準備と我慢の時期」を抜けて、今年から来年にかけては「自分らしさを取り戻し、蒔いた種がしっかり花開く上昇期」に入っています。`;
+  const overallKeyPoint = `「人に遠慮せず、自分の『こうしたい！』という気持ちを一番に選ぶこと」が開運の最大のポイントです。`;
+  const overallTalk = `「総合運として全体的なことをお伝えしますね。これまでの${displayName}は、周りの人のためにたくさん気を遣って、自分のことを後回しにしてきた時期が長かったと思います。でも、その頑張りはちゃんと運気の土台になっています。今年からは『自分の気持ちを主役にしていい時期』に入っていますので、迷ったら『自分がワクワクする方・心がラクになる方』を選んで大丈夫ですよ！」`;
+
+  // 8. 悩みに対する具体的なアドバイス ＆ ヒアリング質問提案
+  const hasSpecificTrouble = Boolean(troubleText || previousTroubleText || jobText || partnerText || familyText || hearingMemoText);
+
+  let empatheticOpening = '';
+  let concreteAdvice = '';
+  const actionSteps: string[] = [];
+  const hearingQuestions: HearingQuestionItem[] = [];
+
+  if (troubleText && previousTroubleText) {
+    empatheticOpening = `前回の「${previousTroubleText.replace(/\n/g, ' / ')}」というご相談からの流れも踏まえ、今回の「${troubleText}」について具体的な解決策をお伝えします。`;
+  } else if (troubleText) {
+    empatheticOpening = `今回ご相談の「${troubleText}」というお悩みについて、${displayName}の生まれ持った性質と今の運気の流れから具体的な解決策をお伝えします。`;
+  } else if (previousTroubleText) {
+    empatheticOpening = `前回ご相談いただいた「${previousTroubleText.replace(/\n/g, ' / ')}」のその後の経過確認と、今回の運気の流れに沿った具体的なアドバイスをご案内します。`;
+  } else {
+    empatheticOpening = `${displayName}が今抱えているモヤモヤや迷いを解消するために、運気の流れに沿った具体的なアドバイスと、さらに深く掘り下げるためのヒアリング質問をご案内します。`;
+  }
+
+  const activeTroubleForAnalysis = troubleText || previousTroubleText;
+
+  // 悩みのジャンル判定（仕事・恋愛・家庭/人間関係・将来/全般）
+  const isWorkTrouble = /(仕事|職場|転職|退職|上司|同僚|キャリア|独立|起業|給料|収入|お金|副業)/.test(activeTroubleForAnalysis + jobText);
+  const isRomanceTrouble = /(恋愛|彼|彼女|結婚|復縁|片思い|好き|相性|出会い|パートナー|連絡|浮気|離婚|夫婦)/.test(activeTroubleForAnalysis + partnerText);
+  const isFamilyTrouble = /(家族|親|子供|子ども|夫|妻|旦那|義母|実家|家庭|育児|子育て)/.test(activeTroubleForAnalysis + familyText);
+
+  const adviceParagraphs: string[] = [];
+  if (previousTroubleText && troubleText) {
+    adviceParagraphs.push(
+      `【前回の悩みからの変化】前回は「${previousTroubleText.replace(/\n/g, ' / ')}」についてお話しされていましたが、今回「${troubleText}」へとテーマが動いているのは、${displayName}の中で状況が一歩前に進んでいる証拠です。`
+    );
+  }
+  if (troubleText) {
+    adviceParagraphs.push(
+      `【今回のお悩みへの結論】今回ご相談いただいた「${troubleText}」は、${displayName}の真面目さと優しさがあるからこそ生じているものです。運気の流れを見ると、今は「一人で我慢して現状維持を続ける」よりも、「自分の心の負担を減らし、新しい風を入れる」ことで一気に状況が好転するタイミングに来ています。`
+    );
+  } else if (previousTroubleText) {
+    adviceParagraphs.push(
+      `【前回のお悩み（${previousTroubleText.replace(/\n/g, ' / ')}）のフォロー】前回のお悩みについて、その後いかがでしょうか？ 今期の運気は「これまでの我慢が報われ、自分のペースを取り戻せる時期」に入っていますので、少しでも変化や新しいお悩みがあれば下の「現在の悩み・相談内容」に入力してください。`
+    );
+  }
+  if (isWorkTrouble) {
+    adviceParagraphs.push(
+      `【お仕事面の具体策】${jobText ? `（現在：${jobText}）` : ''} 今の環境で「自分がやらなければ」と抱えている業務をまず棚卸ししてみてください。転職や新しい働き方を考えている場合は、今年の春〜秋にかけて情報収集や面接に動くのが大吉です。焦って衝動的に辞めるのではなく、「自分の強みが評価される場所」を基準に選ぶと必ず良いご縁が見つかります。`
+    );
+  }
+  if (isRomanceTrouble) {
+    adviceParagraphs.push(
+      `【恋愛・パートナー面の具体策】${partnerText ? `（お相手：${partnerText}）` : ''} 相手の反応を深読みして不安になる時間を減らし、「自分がどうしたいか」に軸足を戻しましょう。重い話し合いをいきなりするのではなく、まずは短い明るい連絡や「いつもありがとう」という感謝の一言から空気を変えることで、相手の態度が柔らかく変化していきます。`
+    );
+  }
+  if (isFamilyTrouble) {
+    adviceParagraphs.push(
+      `【ご家族・人間関係の具体策】${familyText ? `（ご家族：${familyText}）` : ''} 身近な人との問題は、${displayName}が「全部解決してあげよう」としなくて大丈夫です。「相手の課題」と「自分の課題」を切り分け、まずは${displayName}自身がホッと息をつける時間と場所を確保してください。`
+    );
+  }
+  if (hearingMemoText) {
+    adviceParagraphs.push(
+      `【ヒアリング内容（${hearingMemoText}）を踏まえた補足】お話しいただいた状況からも、やはり${displayName}が無理をして周りに合わせすぎているサインが出ています。今月はまず「嫌なこと・負担なことを1つやめる」ことから始めてみましょう。`
+    );
+  }
+  if (adviceParagraphs.length === 0) {
+    adviceParagraphs.push(
+      `${displayName}は本来、直感力と粘り強さの両方を持っています。今の迷いを晴らす一番の近道は、頭の中だけで考え続けず、信頼できる人に話して気持ちを言葉にすること、そして「期限を決めて小さな一歩を試してみること」です。今年は動いた分だけしっかり追い風が吹く年回りですので、安心して一歩を踏み出してください。`
+    );
+  }
+  concreteAdvice = adviceParagraphs.join('\n\n');
+
+  // 今すぐできる3つのアクション
+  actionSteps.push(
+    '今週中に「本当はやりたくないけれど我慢してやっていること」を1つだけ減らす・断ってみる',
+    '頭の中のモヤモヤや理想の未来をノートやスマホに書き出して、「自分が一番優先したいこと」を1つ決める',
+    '運気が切り替わる今月〜来月の間に、気になっていた場所へ行ったり新しい行動を1つ試してみる'
+  );
+
+  // 占い師からクライアントにヒアリングするための提案質問リスト
+  if (isWorkTrouble) {
+    hearingQuestions.push(
+      {
+        question: '「今のお仕事の中で、一番ストレスを感じているのは『人間関係』『仕事量（お給料）』『将来へのやりがい』のどれですか？」',
+        purpose: '悩みの本当の原因（人なのか、環境なのか、評価なのか）を特定するため',
+        followUpHint: '人間関係なら「距離の取り方」、やりがいなら「今年の運気を活かしたスキルアップ・転職時期」を提案してください。',
+      },
+      {
+        question: '「もし何の制限もなかったら、半年後・1年後にどんな働き方ができていたら一番嬉しいですか？」',
+        purpose: 'クライアント自身の本音（現状維持したいのか、環境を変えたいのか）を引き出すため',
+        followUpHint: '出てきた理想に対して「今年の運気ならその方向へ動いて大吉ですよ！」と背中を押してあげてください。',
+      }
+    );
+  }
+  if (isRomanceTrouble) {
+    hearingQuestions.push(
+      {
+        question: '「お相手の方に対して、本当は言いたいけれど我慢して飲み込んでいる言葉はありますか？」',
+        purpose: '我慢癖によるすれ違いのポイントを見つけるため',
+        followUpHint: '「それを責める言い方ではなく、『こうしてくれたら嬉しい』と伝えると関係がすごく良くなりますよ」とアドバイスできます。',
+      },
+      {
+        question: '「お相手の生年月日（または大体の年代・性格）はわかりますか？ また、半年後にどうなっていたいですか？」',
+        purpose: '相性診断への展開や、具体的なアプローチ時期を絞るため',
+        followUpHint: '生年月日がわかれば上部の「相性を占う」モードに切り替えて、お相手との詳しい相性もその場で占えます。',
+      }
+    );
+  }
+  if (isFamilyTrouble) {
+    hearingQuestions.push(
+      {
+        question: '「ご家族の中で、今一番気がかりな方はどなたですか？ また、ご自身が一人でホッと休める時間はありますか？」',
+        purpose: '家庭内での抱え込み度合いと、特定のご家族との相性・距離感を確認するため',
+        followUpHint: 'ご家族の生年月日を聞いて「実はこの方はこういう性質だから、こう接すると楽になりますよ」と広げられます。',
+      }
+    );
+  }
+
+  // 共通で必ず役立つヒアリング質問を追加（常に4個程度になるように調整）
+  hearingQuestions.push(
+    {
+      question: '「今のお悩みは、いつ頃から特に強く感じるようになりましたか？（きっかけになった出来事はありますか？）」',
+      purpose: '運気のバイオリズム（過去の充電期や転機）と照らし合わせて納得感を高めるため',
+      followUpHint: '「実はその時期は運気の切り替え時期だったんですよ。だから悩んで当然だったんです」と伝えると深い信頼に繋がります。',
+    },
+    {
+      question: '「今日この鑑定が終わったあと、一番スッキリ解決して持ち帰りたいことは何ですか？」',
+      purpose: '鑑定のゴールを明確にし、クライアントの満足度を最大化するため',
+      followUpHint: 'クライアントが挙げたテーマに対して、上記の「仕事運」「恋愛運」「総合運」のトーク例を重点的にお伝えしてください。',
+    }
+  );
+
+  // 9. 次回鑑定に来てもらうための提案の言葉（リピート促進トーク例）
+  const nextMonthInfo = result.fortuneExplanations.overall.nextMonth;
+  const nextSessionProposals: NextSessionProposalItem[] = [
+    {
+      title: '① 運気の切り替わり（来月・次の転機）に合わせた提案',
+      timingBadge: `${nextMonthInfo.period}頃がおすすめ`,
+      talkScript: `「${displayName}、実は来月（${nextMonthInfo.period}）から運気の流れがまた一段と切り替わって、『行動と進展の時期』に入っていきます。今日お話ししたアドバイスを1ヶ月ほど試してみて、来月の運気の波にどう乗るか、また${nextMonthInfo.period}の初め頃に一緒に答え合わせと作戦会議をしませんか？」`,
+    },
+    {
+      title: '② 悩みの経過確認・心のメンテナンスとしての提案',
+      timingBadge: '2週間〜1ヶ月後がおすすめ',
+      talkScript: `「${displayName}は普段とても頑張り屋さんで、気づかないうちにまた一人で抱え込んでしまいやすい性質があります。状況が少し動いたタイミングや、『またモヤモヤしてきたな』と感じた時に軌道修正すると一気に楽になりますので、まずは2週間〜1ヶ月後くらいに経過を聞かせに来てくださいね。」`,
+    },
+    {
+      title: '③ 気になるお相手・ご家族との「相性・動くべき吉日」の提案',
+      timingBadge: '次回テーマの予告',
+      talkScript: `「今回は${displayName}ご自身の運気を中心に占いましたが、次回は${partnerText ? `『${partnerText}』` : '気になるお相手や職場の方・ご家族'}の生年月日も詳しく掛け合わせて、『具体的に何月何日にどう動くと一番うまくいくか』というピンポイントな吉日と相性の攻略法を出しましょう！ぜひ次回お相手の生年月日をメモして持ってきてくださいね。」`,
+    },
+  ];
+
+  return {
+    clientName: displayName,
+    catchphrase: overall.lifeTheme,
+    compatibleStars,
+    harshCompatibilityReview: singleHarshReview,
+    personality: {
+      summary: personalitySummary,
+      strengths: cleanStrengths,
+      talkScript: personalityTalk,
+    },
+    relationships: {
+      cautions: relationshipCautions,
+      tips: relationshipTips,
+      talkScript: relationshipTalk,
+    },
+    work: {
+      suitableJobs: suitableJobsList,
+      currentJobMatch,
+      cautions: workCautions,
+      futureFlow: workFutureFlow,
+      talkScript: workTalk,
+    },
+    romance: {
+      suitablePartner: suitablePartnerDesc,
+      partnerAdvice,
+      cautions: romanceCautions,
+      futureFlow: romanceFutureFlow,
+      talkScript: romanceTalk,
+    },
+    family: {
+      cautions: familyCautions,
+      familyAdvice: familySpecificAdvice,
+      futureFlow: familyFutureFlow,
+      talkScript: familyTalk,
+    },
+    health: {
+      cautions: healthCautions,
+      refreshTip: healthRefreshTip,
+      futureFlow: healthFutureFlow,
+      talkScript: healthTalk,
+    },
+    overall: {
+      summary: overallSummary,
+      keyPoint: overallKeyPoint,
+      talkScript: overallTalk,
+    },
+    troubleAdvice: {
+      hasSpecificTrouble,
+      empatheticOpening,
+      concreteAdvice,
+      actionSteps,
+      hearingQuestions: hearingQuestions.slice(0, 4),
+    },
+    nextSessionProposals,
+  };
+}
+
+// ============================================================================
+// 吉方位・三盤（年盤・月盤・日盤）揃い日の計算ロジック
+// ============================================================================
+export type DirectionName = '北' | '北東' | '東' | '東南' | '南' | '南西' | '西' | '北西';
+
+export interface DirectionMeta {
+  name: DirectionName;
+  baseStar: number; // 後天定位の九星番号 (1..9, 5は中宮)
+  opposite: DirectionName;
+  branches: string[]; // その方位に属する十二支
+  meaning: string; // 方位の象意・開運効果
+  actionExamples: string; // おすすめの開運行動
+}
+
+export const EIGHT_DIRECTIONS: DirectionMeta[] = [
+  {
+    name: '北',
+    baseStar: 1,
+    opposite: '南',
+    branches: ['子'],
+    meaning: '恋愛運・夫婦円満・子宝・信頼関係・心の癒やし・秘密の悩み解決',
+    actionExamples: '温泉・水辺の散策・静かな神社参拝・パートナーとの深い対話',
+  },
+  {
+    name: '北東',
+    baseStar: 8,
+    opposite: '南西',
+    branches: ['丑', '寅'],
+    meaning: '現状打破・転職成功・不動産運・相続・貯蓄運・悪縁を断ち良縁を招く大転換',
+    actionExamples: '山や高台の神社参拝・引越し・模様替え・新しい挑戦の決断',
+  },
+  {
+    name: '東',
+    baseStar: 3,
+    opposite: '西',
+    branches: ['卯'],
+    meaning: '仕事発展・新規スタート・やる気と若返り・良い知らせ・商売繁盛・企画成功',
+    actionExamples: '朝一番の行動・新しい仕事道具の購入・カフェでの計画立案',
+  },
+  {
+    name: '東南',
+    baseStar: 4,
+    opposite: '北西',
+    branches: ['辰', '巳'],
+    meaning: '良縁成就・結婚運・対人運・信用獲得・商談成立・SNSや口コミでの人気運',
+    actionExamples: 'デート・出会いの場・遠方への旅行・大切な連絡や契約',
+  },
+  {
+    name: '南',
+    baseStar: 9,
+    opposite: '北',
+    branches: ['午'],
+    meaning: '直感力・才能開花・美容と華やかさ・昇進・名誉・悪縁切り・試験合格',
+    actionExamples: '美容院やエステ・美術館や展望台・資格勉強・不要な縁の手放し',
+  },
+  {
+    name: '南西',
+    baseStar: 2,
+    opposite: '北東',
+    branches: ['未', '申'],
+    meaning: '家庭円満・結婚の安定・不動産・コツコツ努力の結実・健康と胃腸の安定',
+    actionExamples: '家族での食事・地元グルメ・家庭菜園や自然散策・日用品の新調',
+  },
+  {
+    name: '西',
+    baseStar: 7,
+    opposite: '東',
+    branches: ['酉'],
+    meaning: '金運アップ・臨時収入・恋愛のときめき・グルメや趣味の充実・商売の喜び',
+    actionExamples: '美味しい食事やスイーツ・財布の新調・デート・楽しい買い物',
+  },
+  {
+    name: '北西',
+    baseStar: 6,
+    opposite: '東南',
+    branches: ['戌', '亥'],
+    meaning: '出世運・事業成功・玉の輿・目上や支援者からの引き立て・大金運・勝負運',
+    actionExamples: '格式高い神社仏閣への参拝・高級ホテルのラウンジ・投資や事業の決断',
+  },
+];
+
+const NINE_STAR_ELEMENT: Record<string, '水' | '土' | '木' | '金' | '火'> = {
+  '一白水星': '水',
+  '二黒土星': '土',
+  '三碧木星': '木',
+  '四緑木星': '木',
+  '五黄土星': '土',
+  '六白金星': '金',
+  '七赤金星': '金',
+  '八白土星': '土',
+  '九紫火星': '火',
+};
+
+const ELEMENT_SHENG_NEXT: Record<'水' | '土' | '木' | '金' | '火', '水' | '土' | '木' | '金' | '火'> = {
+  '木': '火',
+  '火': '土',
+  '土': '金',
+  '金': '水',
+  '水': '木',
+};
+
+function isCompatibleElementForKippo(myElem: '水' | '土' | '木' | '金' | '火', targetElem: '水' | '土' | '木' | '金' | '火'): boolean {
+  return (
+    myElem === targetElem ||
+    ELEMENT_SHENG_NEXT[myElem] === targetElem ||
+    ELEMENT_SHENG_NEXT[targetElem] === myElem
+  );
+}
+
+// 中宮の九星番号 (1..9) から、指定した基本宮 (baseStar: 1..9) に回座する九星番号 (1..9) を返す
+function getFlyingStarAtPalace(centerStarNum: number, palaceBaseStar: number): number {
+  return ((centerStarNum + (palaceBaseStar - 5) - 1 + 9) % 9) + 1;
+}
+
+export interface SingleBoardDirectionEval {
+  direction: DirectionName;
+  starNum: number;
+  starName: string;
+  isGood: boolean;
+  isMaxGood: boolean; // 本命星・月命星ともに吉（最大吉方）
+  badReason: string | null; // 五黄殺・暗剣殺・破・本命殺・本命的殺など
+}
+
+function evaluateBoardDirections(
+  centerStarName: string,
+  branch: string,
+  honmeiStar: string,
+  getsumeiStar: string,
+  haLabel: '歳破' | '月破' | '日破'
+): Record<DirectionName, SingleBoardDirectionEval> {
+  const centerNum = Math.max(1, NINE_STARS.indexOf(centerStarName) + 1);
+  const honmeiElem = NINE_STAR_ELEMENT[honmeiStar] || '水';
+  const getsumeiElem = NINE_STAR_ELEMENT[getsumeiStar] || '水';
+
+  const result = {} as Record<DirectionName, SingleBoardDirectionEval>;
+
+  for (const dir of EIGHT_DIRECTIONS) {
+    const oppMeta = EIGHT_DIRECTIONS.find(d => d.name === dir.opposite)!;
+    const starNum = getFlyingStarAtPalace(centerNum, dir.baseStar);
+    const oppStarNum = getFlyingStarAtPalace(centerNum, oppMeta.baseStar);
+    const starName = NINE_STARS[starNum - 1];
+    const oppStarName = NINE_STARS[oppStarNum - 1];
+
+    let badReason: string | null = null;
+    if (starNum === 5) {
+      badReason = '五黄殺（大凶）';
+    } else if (oppStarNum === 5) {
+      badReason = '暗剣殺（大凶）';
+    } else if (oppMeta.branches.includes(branch)) {
+      badReason = `${haLabel}（凶）`;
+    } else if (starName === honmeiStar) {
+      badReason = '本命殺（凶）';
+    } else if (oppStarName === honmeiStar) {
+      badReason = '本命的殺（凶）';
+    }
+
+    const targetElem = NINE_STAR_ELEMENT[starName] || '水';
+    const matchesHonmei = isCompatibleElementForKippo(honmeiElem, targetElem);
+    const matchesGetsumei =
+      isCompatibleElementForKippo(getsumeiElem, targetElem) &&
+      starName !== getsumeiStar &&
+      oppStarName !== getsumeiStar;
+
+    const isGood = badReason === null && matchesHonmei;
+    const isMaxGood = isGood && matchesGetsumei;
+
+    if (!isGood && badReason === null) {
+      badReason = '相剋（本命星と反発）';
+    }
+
+    result[dir.name] = {
+      direction: dir.name,
+      starNum,
+      starName,
+      isGood,
+      isMaxGood,
+      badReason,
+    };
+  }
+
+  return result;
+}
+
+export interface AlignedDirectionDetail {
+  direction: DirectionName;
+  yearStar: string;
+  monthStar: string;
+  dayStar: string;
+  isMaxKippo: boolean; // 最大吉方を含むか
+  isAllThreeSameStar: boolean; // 年・月・日の回座星まで完全一致
+  rankLabel: '👑 特大吉（三盤完全一致）' | '🌟 極大吉（最大吉方×三盤揃い）' | '◎ 大吉（三盤吉方揃い）';
+  meaning: string;
+  actionExamples: string;
+}
+
+export interface TripleAlignedDayEntry {
+  dateStr: string; // YYYY-MM-DD
+  displayDate: string; // 2026年11月5日（木）
+  yearMonthKey: string; // YYYY-MM
+  yearCenterStar: string;
+  monthCenterStar: string;
+  dayCenterStar: string;
+  yearPillar: string;
+  monthPillar: string;
+  dayPillar: string;
+  isExactThreeBoardMatch: boolean; // 年盤中宮 === 月盤中宮 === 日盤中宮
+  isDoubleBoardMatch: boolean; // 年＝月 または 月＝日 または 年＝日
+  alignedDirections: AlignedDirectionDetail[];
+}
+
+export interface YearDirectionSummary {
+  direction: DirectionName;
+  starName: string;
+  isGood: boolean;
+  isMaxGood: boolean;
+  statusLabel: string; // 最大吉方 / 吉方位 / 五黄殺 など
+  meaning: string;
+  actionExamples: string;
+}
+
+export interface LuckyDirectionGuide {
+  honmeiStar: string;
+  getsumeiStar: string;
+  nichimeiStar: string;
+  currentYear: number;
+  yearCenterStar: string;
+  yearPillar: string;
+  yearDirections: YearDirectionSummary[];
+  exactBoardMatchDays: TripleAlignedDayEntry[]; // 年盤・月盤・日盤の盤配置そのものが完全一致する日
+  tripleAlignedGoodDays: TripleAlignedDayEntry[]; // 年盤・月盤・日盤すべてで吉方位が揃う日と方角
+  coupleSharedDays?: TripleAlignedDayEntry[]; // 相性モード時：二人とも同時に三盤吉方位になる日と方角
+  talkScript: string;
+}
+
+const WEEKDAY_JA = ['日', '月', '火', '水', '木', '金', '土'];
+
+export function calculateLuckyDirections(
+  result: FortuneResult,
+  clientName?: string,
+  partnerName?: string,
+  isCompatibilityMode?: boolean
+): LuckyDirectionGuide {
+  const honmeiStar = result.nature.nineStar.honmeiStar;
+  const getsumeiStar = result.nature.nineStar.getsumeiStar;
+  const nichimeiStar = result.nature.nineStar.nichimeiStar;
+
+  const partnerHonmei = isCompatibilityMode && result.partnerNature ? result.partnerNature.nineStar.honmeiStar : undefined;
+  const partnerGetsumei = isCompatibilityMode && result.partnerNature ? result.partnerNature.nineStar.getsumeiStar : undefined;
+
+  // 2026年（立春後）の年盤情報
+  const currentYear = 2026;
+  const yearPillarObj = getPillar(currentYear, 6, 15);
+  const yearCenterStar = getHonmeiStar(currentYear, 6, 15);
+  const yearBranch = yearPillarObj.year.charAt(1);
+  const yearEval = evaluateBoardDirections(yearCenterStar, yearBranch, honmeiStar, getsumeiStar, '歳破');
+
+  const yearDirections: YearDirectionSummary[] = EIGHT_DIRECTIONS.map(meta => {
+    const ev = yearEval[meta.name];
+    return {
+      direction: meta.name,
+      starName: ev.starName,
+      isGood: ev.isGood,
+      isMaxGood: ev.isMaxGood,
+      statusLabel: ev.isMaxGood
+        ? '🌟 最大吉方（大吉）'
+        : ev.isGood
+        ? '◎ 吉方位（好相性）'
+        : `✕ ${ev.badReason || '凶方位'}`,
+      meaning: meta.meaning,
+      actionExamples: meta.actionExamples,
+    };
+  });
+
+  // 2026年1月1日〜2027年12月31日までスキャンして「日盤・月盤・年盤が揃う日と方角」を抽出
+  const exactBoardMatchDays: TripleAlignedDayEntry[] = [];
+  const tripleAlignedGoodDays: TripleAlignedDayEntry[] = [];
+  const coupleSharedDays: TripleAlignedDayEntry[] = [];
+
+  const startUTC = Date.UTC(2026, 0, 1);
+  const endUTC = Date.UTC(2027, 11, 31);
+
+  for (let t = startUTC; t <= endUTC; t += 86400000) {
+    const dt = new Date(t);
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    const d = dt.getUTCDate();
+    const w = WEEKDAY_JA[dt.getUTCDay()];
+
+    const pillars = getPillar(y, m, d);
+    const yStar = getHonmeiStar(y, m, d);
+    const mStar = getGetsumeiStar(yStar, m, d);
+    const dStar = getNichimeiStar(y, m, d);
+
+    const yEval = evaluateBoardDirections(yStar, pillars.year.charAt(1), honmeiStar, getsumeiStar, '歳破');
+    const mEval = evaluateBoardDirections(mStar, pillars.month.charAt(1), honmeiStar, getsumeiStar, '月破');
+    const dEval = evaluateBoardDirections(dStar, pillars.day.charAt(1), honmeiStar, getsumeiStar, '日破');
+
+    const isExactThreeBoardMatch = yStar === mStar && mStar === dStar;
+    const isDoubleBoardMatch = yStar === mStar || mStar === dStar || yStar === dStar;
+
+    const alignedDirs: AlignedDirectionDetail[] = [];
+
+    for (const meta of EIGHT_DIRECTIONS) {
+      const dir = meta.name;
+      const ye = yEval[dir];
+      const me = mEval[dir];
+      const de = dEval[dir];
+
+      if (ye.isGood && me.isGood && de.isGood) {
+        const isAllThreeSameStar = ye.starName === me.starName && me.starName === de.starName;
+        const isMaxKippo = ye.isMaxGood && (me.isMaxGood || de.isMaxGood);
+        const rankLabel = isAllThreeSameStar
+          ? '👑 特大吉（三盤完全一致）'
+          : isMaxKippo
+          ? '🌟 極大吉（最大吉方×三盤揃い）'
+          : '◎ 大吉（三盤吉方揃い）';
+
+        alignedDirs.push({
+          direction: dir,
+          yearStar: ye.starName,
+          monthStar: me.starName,
+          dayStar: de.starName,
+          isMaxKippo,
+          isAllThreeSameStar,
+          rankLabel,
+          meaning: meta.meaning,
+          actionExamples: meta.actionExamples,
+        });
+      }
+    }
+
+    const dateStr = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const yearMonthKey = `${y}-${String(m).padStart(2, '0')}`;
+    const displayDate = `${y}年${m}月${d}日（${w}）`;
+
+    if (alignedDirs.length > 0) {
+      const entry: TripleAlignedDayEntry = {
+        dateStr,
+        displayDate,
+        yearMonthKey,
+        yearCenterStar: yStar,
+        monthCenterStar: mStar,
+        dayCenterStar: dStar,
+        yearPillar: pillars.year,
+        monthPillar: pillars.month,
+        dayPillar: pillars.day,
+        isExactThreeBoardMatch,
+        isDoubleBoardMatch,
+        alignedDirections: alignedDirs,
+      };
+      tripleAlignedGoodDays.push(entry);
+      if (isExactThreeBoardMatch) {
+        exactBoardMatchDays.push(entry);
+      }
+    } else if (isExactThreeBoardMatch) {
+      // 盤自体は3つ一致しているが、歳破等の関係で三盤とも吉方がない場合は年盤・日盤で使える吉方を参考表示
+      const fallbackDirs: AlignedDirectionDetail[] = EIGHT_DIRECTIONS
+        .filter(meta => yEval[meta.name].isGood)
+        .map(meta => ({
+          direction: meta.name,
+          yearStar: yEval[meta.name].starName,
+          monthStar: mEval[meta.name].starName,
+          dayStar: dEval[meta.name].starName,
+          isMaxKippo: yEval[meta.name].isMaxGood,
+          isAllThreeSameStar: true,
+          rankLabel: '👑 特大吉（三盤完全一致）',
+          meaning: meta.meaning,
+          actionExamples: meta.actionExamples,
+        }));
+      if (fallbackDirs.length > 0) {
+        exactBoardMatchDays.push({
+          dateStr,
+          displayDate,
+          yearMonthKey,
+          yearCenterStar: yStar,
+          monthCenterStar: mStar,
+          dayCenterStar: dStar,
+          yearPillar: pillars.year,
+          monthPillar: pillars.month,
+          dayPillar: pillars.day,
+          isExactThreeBoardMatch: true,
+          isDoubleBoardMatch: true,
+          alignedDirections: fallbackDirs,
+        });
+      }
+    }
+
+    // 相性診断モード時：二人とも同時に三盤（または年盤＋日盤）で吉方位になる日と方角
+    if (partnerHonmei && partnerGetsumei && alignedDirs.length > 0) {
+      const p2YEval = evaluateBoardDirections(yStar, pillars.year.charAt(1), partnerHonmei, partnerGetsumei, '歳破');
+      const p2MEval = evaluateBoardDirections(mStar, pillars.month.charAt(1), partnerHonmei, partnerGetsumei, '月破');
+      const p2DEval = evaluateBoardDirections(dStar, pillars.day.charAt(1), partnerHonmei, partnerGetsumei, '日破');
+
+      const sharedDirs = alignedDirs.filter(ad => {
+        const d = ad.direction;
+        return p2YEval[d].isGood && p2MEval[d].isGood && p2DEval[d].isGood;
+      });
+
+      if (sharedDirs.length > 0) {
+        coupleSharedDays.push({
+          dateStr,
+          displayDate,
+          yearMonthKey,
+          yearCenterStar: yStar,
+          monthCenterStar: mStar,
+          dayCenterStar: dStar,
+          yearPillar: pillars.year,
+          monthPillar: pillars.month,
+          dayPillar: pillars.day,
+          isExactThreeBoardMatch,
+          isDoubleBoardMatch,
+          alignedDirections: sharedDirs,
+        });
+      }
+    }
+  }
+
+  const displayName = clientName ? `${clientName}さん` : 'お客様';
+  const partnerDisplay = partnerName ? `${partnerName}さん` : 'お相手';
+  const goodYearDirsText = yearDirections
+    .filter(d => d.isGood)
+    .map(d => `「${d.direction}（${d.starName}）」`)
+    .join('・');
+  const badYearDirsText = yearDirections
+    .filter(d => !d.isGood && (d.statusLabel.includes('五黄殺') || d.statusLabel.includes('暗剣殺') || d.statusLabel.includes('歳破') || d.statusLabel.includes('本命殺')))
+    .map(d => `「${d.direction}」`)
+    .join('・');
+
+  const firstExact = exactBoardMatchDays[0];
+  const talkScript = isCompatibilityMode && partnerHonmei
+    ? `「${displayName}と${partnerDisplay}のお二人が開運するための『吉方位（日盤・月盤・年盤が揃う特別な開運日と方角）』をお伝えしますね。まず${displayName}にとって今年の年盤の吉方位は${goodYearDirsText || '吉方'}です。特に年盤・月盤・日盤の3つの盤のパワーが重なる『三盤揃い日』に、その方角へ旅行やデート、神社参拝に出かけると、普段の何倍もの開運パワー（祐気）を受け取ることができますよ！逆に${badYearDirsText}は今年は凶方位になりますので、引越しや長距離の旅行では避けるようにしてくださいね。」`
+    : `「${displayName}（本命星：${honmeiStar}・月命星：${getsumeiStar}）の運気を一気に引き上げる『吉方位』をお伝えしますね！今年（2026年）の年盤で見ると、${displayName}にとっての吉方位は${goodYearDirsText || '吉方'}です。さらに、1年の中でも『年盤・月盤・日盤』の3つすべてで同じ方角が吉方位としてピタリと揃う特別な開運日があります${firstExact ? `（特に盤そのものが完全一致する${firstExact.displayDate}など）` : ''}。この日にその方角へお出かけや神社参拝、お買い物に行くと、金運や良縁、仕事運が劇的に動きますよ！反対に、今年の${badYearDirsText}は凶方位なので、引越しや大事な遠出では避けてくださいね。」`;
+
+  return {
+    honmeiStar,
+    getsumeiStar,
+    nichimeiStar,
+    currentYear,
+    yearCenterStar,
+    yearPillar: yearPillarObj.year,
+    yearDirections,
+    exactBoardMatchDays,
+    tripleAlignedGoodDays,
+    coupleSharedDays: isCompatibilityMode ? coupleSharedDays : undefined,
+    talkScript,
+  };
+}
+
+export interface ThreeBoardsDateSnapshot {
+  dateStr: string;
+  yearCenterStar: string;
+  monthCenterStar: string;
+  dayCenterStar: string;
+  yearPillar: string;
+  monthPillar: string;
+  dayPillar: string;
+  yearBoard: Record<DirectionName, SingleBoardDirectionEval>;
+  monthBoard: Record<DirectionName, SingleBoardDirectionEval>;
+  dayBoard: Record<DirectionName, SingleBoardDirectionEval>;
+  tripleGoodDirections: DirectionName[];
+}
+
+/**
+ * 指定日（YYYY-MM-DD）における年盤・月盤・日盤それぞれの全8方位の九星と吉凶を算出する（円盤描画用）
+ */
+export function getThreeBoardsForDate(
+  dateStr: string,
+  honmeiStar: string,
+  getsumeiStar: string
+): ThreeBoardsDateSnapshot {
+  const [yStr, mStr, dStr] = dateStr.split('-');
+  const y = Number(yStr) || 2026;
+  const m = Number(mStr) || 1;
+  const d = Number(dStr) || 1;
+
+  const yStar = getHonmeiStar(y, m, d);
+  const mStar = getGetsumeiStar(yStar, m, d);
+  const dStar = getNichimeiStar(y, m, d);
+  const pillars = getPillar(y, m, d);
+
+  const yearBoard = evaluateBoardDirections(yStar, pillars.year.charAt(1), honmeiStar, getsumeiStar, '歳破');
+  const monthBoard = evaluateBoardDirections(mStar, pillars.month.charAt(1), honmeiStar, getsumeiStar, '月破');
+  const dayBoard = evaluateBoardDirections(dStar, pillars.day.charAt(1), honmeiStar, getsumeiStar, '日破');
+
+  const tripleGoodDirections: DirectionName[] = EIGHT_DIRECTIONS
+    .filter(meta => yearBoard[meta.name].isGood && monthBoard[meta.name].isGood && dayBoard[meta.name].isGood)
+    .map(meta => meta.name);
+
+  return {
+    dateStr,
+    yearCenterStar: yStar,
+    monthCenterStar: mStar,
+    dayCenterStar: dStar,
+    yearPillar: pillars.year,
+    monthPillar: pillars.month,
+    dayPillar: pillars.day,
+    yearBoard,
+    monthBoard,
+    dayBoard,
+    tripleGoodDirections,
+  };
+}
+
+export interface GoodDirectionOption {
+  direction: DirectionName;
+  starName: string;
+  isMaxGood: boolean;
+  meaning: string;
+  actionExamples: string;
+}
+
+export interface NearbyGoodDateOption {
+  dateStr: string;
+  displayDate: string;
+  dayStarName: string;
+  isMaxGoodOnDay: boolean;
+  isAlsoMonthGood: boolean;
+  isAlsoYearGood: boolean;
+}
+
+export interface DestinationDirectionAdvice {
+  dateStr: string;
+  targetDirection: DirectionName;
+  targetMeaning: string;
+  dayEval: SingleBoardDirectionEval;
+  monthEval: SingleBoardDirectionEval;
+  yearEval: SingleBoardDirectionEval;
+  overallStatus: 'triple_good' | 'day_and_month_good' | 'day_good_only' | 'caution_needed';
+  overallTitle: string;
+  dayGoodDirections: GoodDirectionOption[]; // 当日の日盤の吉方位（寄り道・方違え・吉貯金スポット用）
+  monthGoodDirections: GoodDirectionOption[]; // 今月の月盤の吉方位（月間の吉貯金用）
+  nearbyGoodDatesForTarget: NearbyGoodDateOption[]; // 前後でこの方角が日盤吉方になる日
+  detourAdviceText: string; // 悪い方角へ行く時の「日盤の吉方位の近場で一度時間を過ごしてから出かける」アドバイス
+  kichiChokinAdviceText: string; // 「吉貯金」の考え方と日盤・月盤活用アドバイス
+  talkScript: string;
+}
+
+export function getDestinationDirectionAdvice(
+  dateStr: string,
+  targetDirection: DirectionName,
+  honmeiStar: string,
+  getsumeiStar: string,
+  destinationLabel?: string
+): DestinationDirectionAdvice {
+  const snap = getThreeBoardsForDate(dateStr, honmeiStar, getsumeiStar);
+  const dirMeta = EIGHT_DIRECTIONS.find(d => d.name === targetDirection) || EIGHT_DIRECTIONS[0];
+
+  const dayEval = snap.dayBoard[targetDirection];
+  const monthEval = snap.monthBoard[targetDirection];
+  const yearEval = snap.yearBoard[targetDirection];
+
+  const dayGoodDirections: GoodDirectionOption[] = EIGHT_DIRECTIONS
+    .filter(m => snap.dayBoard[m.name].isGood)
+    .map(m => ({
+      direction: m.name,
+      starName: snap.dayBoard[m.name].starName,
+      isMaxGood: snap.dayBoard[m.name].isMaxGood,
+      meaning: m.meaning,
+      actionExamples: m.actionExamples,
+    }))
+    .sort((a, b) => (a.isMaxGood === b.isMaxGood ? 0 : a.isMaxGood ? -1 : 1));
+
+  const monthGoodDirections: GoodDirectionOption[] = EIGHT_DIRECTIONS
+    .filter(m => snap.monthBoard[m.name].isGood)
+    .map(m => ({
+      direction: m.name,
+      starName: snap.monthBoard[m.name].starName,
+      isMaxGood: snap.monthBoard[m.name].isMaxGood,
+      meaning: m.meaning,
+      actionExamples: m.actionExamples,
+    }))
+    .sort((a, b) => (a.isMaxGood === b.isMaxGood ? 0 : a.isMaxGood ? -1 : 1));
+
+  // 指定日の前後（-2日〜+14日）で targetDirection が「日盤で吉方位」になる日を検索
+  const [yStr, mStr, dStr] = dateStr.split('-');
+  const baseUTC = Date.UTC(Number(yStr) || 2026, (Number(mStr) || 1) - 1, Number(dStr) || 1);
+  const nearbyGoodDatesForTarget: NearbyGoodDateOption[] = [];
+
+  for (let offset = -2; offset <= 14; offset++) {
+    const dt = new Date(baseUTC + offset * 86400000);
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth() + 1;
+    const d = dt.getUTCDate();
+    const w = WEEKDAY_JA[dt.getUTCDay()];
+    const ds = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const s = getThreeBoardsForDate(ds, honmeiStar, getsumeiStar);
+    const de = s.dayBoard[targetDirection];
+    if (de.isGood) {
+      nearbyGoodDatesForTarget.push({
+        dateStr: ds,
+        displayDate: `${m}月${d}日（${w}）`,
+        dayStarName: de.starName,
+        isMaxGoodOnDay: de.isMaxGood,
+        isAlsoMonthGood: s.monthBoard[targetDirection].isGood,
+        isAlsoYearGood: s.yearBoard[targetDirection].isGood,
+      });
+    }
+  }
+
+  let overallStatus: DestinationDirectionAdvice['overallStatus'] = 'caution_needed';
+  let overallTitle = '';
+
+  if (dayEval.isGood && monthEval.isGood && yearEval.isGood) {
+    overallStatus = 'triple_good';
+    overallTitle = `👑 日盤・月盤・年盤すべて「吉方位」！最高の大開運ルートです`;
+  } else if (dayEval.isGood && monthEval.isGood) {
+    overallStatus = 'day_and_month_good';
+    overallTitle = `🌟 日盤・月盤ともに「吉方位」！日帰り〜短期旅行にとても良いタイミングです`;
+  } else if (dayEval.isGood) {
+    overallStatus = 'day_good_only';
+    overallTitle = `◎ その日の「日盤」が吉方位！日帰りのお出かけや用事なら問題なく吉を取れます`;
+  } else {
+    overallStatus = 'caution_needed';
+    overallTitle = `💡 この日の「${targetDirection}」は注意方位（${dayEval.badReason || '凶'}）―『吉貯金』＆『日盤吉方への寄り道』で対策しましょう！`;
+  }
+
+  const destName = destinationLabel?.trim() ? `「${destinationLabel.trim()}」（${targetDirection}方面）` : `「${targetDirection}」方面`;
+  const bestDayGoodText = dayGoodDirections.length > 0
+    ? dayGoodDirections.map(g => `【${g.direction}（${g.starName}${g.isMaxGood ? '・最大吉方' : ''}）】`).join(' または ')
+    : '別日の吉方位';
+  const primaryDayGood = dayGoodDirections[0]?.direction || '吉方位';
+  const monthGoodText = monthGoodDirections.length > 0
+    ? monthGoodDirections.map(g => `【${g.direction}（${g.starName}）】`).join('・')
+    : '日盤の吉方位';
+
+  const detourAdviceText = dayGoodDirections.length > 0
+    ? `悪い方角（または気になる方角）である${destName}へ出かける時は、ご自宅から真っ直ぐ向かうのではなく、まずその日の日盤で吉方位になっている${bestDayGoodText}の近場（ご自宅から見て${primaryDayGood}方向にあるカフェ・コンビニ・神社・公園・商業施設など）へ一度立ち寄りましょう。そこで30分〜1時間ほどお茶を飲んだり休憩して「その日の日盤の吉の気」を体に馴染ませてから目的地へ向かうと、最初に動いた方位が「吉方位」としてカウントされ、凶作用をリセット・緩和することができます。`
+    : `この日は日盤の吉方位が少ないため、前日や翌日の日盤吉方位で事前にカフェや神社へ立ち寄って『吉貯金』をしておくか、現地で神社参拝や粗塩・温泉などで浄化を意識すると安心です。`;
+
+  const kichiChokinAdviceText = `九星気学には「吉貯金（きちちょきん）」という実践的な開運法があります。普段から日盤や月盤の吉方位（今月の月盤なら${monthGoodText}、当日の日盤なら${bestDayGoodText}）にある近場のカフェで温かい飲み物を飲んだり、お散歩・お買い物をして『吉のエネルギー』をコツコツ貯金しておくことで、仕事や旅行・冠婚葬祭などでどうしても悪い方角へ行かなければならない時でも、貯めておいた吉貯金がバリアとなって運気ダウンを防いでくれます。`;
+
+  const talkScript =
+    overallStatus === 'caution_needed'
+      ? `「行きたい場所である${destName}をこの日（${dateStr}）の盤で見ると、日盤が『${dayEval.badReason || '凶方位'}』、月盤が『${monthEval.isGood ? '吉方位' : monthEval.badReason || '凶方位'}』となっています。でも安心してくださいね！気学には『吉貯金』という考え方があります。悪い方角へ行く時は、ご自宅から直行するのではなく、まずその日の日盤で良い方位になっている${bestDayGoodText}の近場（カフェや神社、お店など）に一度立ち寄って、30分〜1時間ほどお茶をしたり時間を過ごしてから出かけると良いですよ！そうすると最初にその日の吉パワーをチャージできるので、凶方位の影響を和らげて安心してお出かけできます。また普段から今月の月盤吉方である${monthGoodText}へお出かけして『吉貯金』を貯めておくのもすごくおすすめです！」`
+      : overallStatus === 'day_good_only'
+      ? `「行きたい場所である${destName}は、年盤や月盤では注意方位ですが、お出かけ当日の『日盤』ではしっかり吉方位（${dayEval.starName}）になっています！日帰りのお出かけや用事であれば、日盤の吉パワーが味方してくれるのでその日に行って大丈夫ですよ。さらに運気を盤石にしたい場合は、普段から今月の月盤吉方である${monthGoodText}の近場でカフェやお散歩をして『吉貯金』をしておくと、より安心してお出かけを楽しめます！」`
+      : `「行きたい場所である${destName}は、この日の日盤でも月盤でもしっかり『吉方位』に入っています！寄り道などをしなくても、ご自宅からそのまま真っ直ぐ向かって大吉です。現地で美味しいものを食べたり、ゆっくり時間を過ごすことで、たっぷりと『吉貯金（開運エネルギーの貯金）』ができますよ！」`;
+
+  return {
+    dateStr,
+    targetDirection,
+    targetMeaning: dirMeta.meaning,
+    dayEval,
+    monthEval,
+    yearEval,
+    overallStatus,
+    overallTitle,
+    dayGoodDirections,
+    monthGoodDirections,
+    nearbyGoodDatesForTarget,
+    detourAdviceText,
+    kichiChokinAdviceText,
+    talkScript,
+  };
+}
+
+
+
+
